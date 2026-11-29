@@ -2,6 +2,7 @@ package qshape
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -432,5 +433,115 @@ func TestGroupSumsTempBlocks(t *testing.T) {
 	}
 	if none[0].TempBlksRead != nil || none[0].TempBlksWritten != nil {
 		t.Fatal("a cluster nobody measured must not report zero blocks")
+	}
+}
+
+// Shared blocks total the same way: a cluster reports the block work its members did
+// (what triage ranks by), and says unknown rather than reporting a partial total.
+func TestGroupSumsSharedBlocks(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	both, err := Group([]Query{
+		{Raw: "SELECT * FROM t WHERE id = 1", QueryID: 1, Calls: 1, SharedBlksHit: n(120), SharedBlksRead: n(3)},
+		{Raw: "SELECT * FROM t WHERE id = 2", QueryID: 2, Calls: 1, SharedBlksHit: n(80), SharedBlksRead: n(2)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(both) != 1 {
+		t.Fatalf("clusters = %d, want 1", len(both))
+	}
+	if both[0].SharedBlksHit == nil || *both[0].SharedBlksHit != 200 {
+		t.Fatalf("shared hit = %v, want 200", both[0].SharedBlksHit)
+	}
+	if both[0].SharedBlksRead == nil || *both[0].SharedBlksRead != 5 {
+		t.Fatalf("shared read = %v, want 5", both[0].SharedBlksRead)
+	}
+
+	partial, err := Group([]Query{
+		{Raw: "SELECT * FROM t WHERE id = 1", QueryID: 1, Calls: 1, SharedBlksHit: n(120), SharedBlksRead: n(3)},
+		{Raw: "SELECT * FROM t WHERE id = 2", QueryID: 2, Calls: 1, SharedBlksHit: n(80)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if partial[0].SharedBlksHit == nil || *partial[0].SharedBlksHit != 200 {
+		t.Fatalf("shared hit = %v, want 200 from the members that carried it", partial[0].SharedBlksHit)
+	}
+	if partial[0].SharedBlksRead != nil {
+		t.Fatalf("shared read = %v, want unknown when a member did not carry it", *partial[0].SharedBlksRead)
+	}
+
+	none, err := Group([]Query{{Raw: "SELECT 1", QueryID: 1, Calls: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none[0].SharedBlksHit != nil || none[0].SharedBlksRead != nil {
+		t.Fatal("a cluster nobody measured must not report zero blocks")
+	}
+}
+
+// An unparseable statement is its own cluster, and it must report the same counters its
+// member does — by value, so nothing aliases the member's pointer.
+func TestGroupUnparseableCarriesSharedBlocks(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	out, err := Group([]Query{
+		{Raw: "NOT SQL AT ALL", QueryID: 1, Calls: 1, SharedBlksHit: n(9), SharedBlksRead: n(2)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Fingerprint != "" {
+		t.Fatalf("want one unparseable cluster, got %+v", out)
+	}
+	if out[0].SharedBlksHit == nil || *out[0].SharedBlksHit != 9 {
+		t.Fatalf("shared hit = %v, want 9", out[0].SharedBlksHit)
+	}
+	if out[0].SharedBlksRead == nil || *out[0].SharedBlksRead != 2 {
+		t.Fatalf("shared read = %v, want 2", out[0].SharedBlksRead)
+	}
+	if out[0].SharedBlksHit == out[0].Members[0].SharedBlksHit {
+		t.Fatal("cluster aliases its member's block counter")
+	}
+}
+
+// blocks ÷ rows is read off the JSON downstream, so a measured zero must survive the
+// wire as 0 and an old capture without the keys must load as unknown, not as zero.
+func TestClusterSharedBlocksJSON(t *testing.T) {
+	zero := int64(0)
+	clusters, err := Group([]Query{{Raw: "SELECT 1", QueryID: 1, Calls: 10, SharedBlksHit: &zero, SharedBlksRead: &zero}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := jsonMarshal(clusters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"shared_blks_hit":0`, `"shared_blks_read":0`} {
+		if !strings.Contains(string(first), key) {
+			t.Fatalf("measured zero lost on the wire: want %s in %s", key, first)
+		}
+	}
+	var back []Cluster
+	if err := jsonUnmarshal(first, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back[0].SharedBlksHit == nil || *back[0].SharedBlksHit != 0 {
+		t.Fatalf("shared hit after round-trip = %v, want 0", back[0].SharedBlksHit)
+	}
+	second, err := jsonMarshal(back)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Errorf("round-trip mismatch:\nfirst:  %s\nsecond: %s", first, second)
+	}
+
+	var legacy []Cluster
+	old := []byte(`[{"fingerprint":"abc","canonical":"SELECT 1","members":[{"raw":"SELECT 1","calls":10}],"total_calls":10}]`)
+	if err := jsonUnmarshal(old, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy[0].SharedBlksHit != nil || legacy[0].SharedBlksRead != nil {
+		t.Fatal("a capture without block counters must load as unknown")
 	}
 }

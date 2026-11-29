@@ -41,12 +41,10 @@ func groupSerialReference(queries []Query, policy *tags.Policy) []Cluster {
 		c.Rows += q.Rows
 	}
 	for _, c := range groups {
-		c.TempBlksRead = sumTempBlocks(c.Members, func(q Query) *int64 { return q.TempBlksRead })
-		c.TempBlksWritten = sumTempBlocks(c.Members, func(q Query) *int64 { return q.TempBlksWritten })
+		sumClusterBlocks(c)
 	}
 	for i := range unparseable {
-		unparseable[i].TempBlksRead = unparseable[i].Members[0].TempBlksRead
-		unparseable[i].TempBlksWritten = unparseable[i].Members[0].TempBlksWritten
+		sumClusterBlocks(&unparseable[i])
 		if unparseable[i].TotalCalls > 0 {
 			unparseable[i].MeanExecTimeMs = unparseable[i].TotalExecTimeMs / float64(unparseable[i].TotalCalls)
 		}

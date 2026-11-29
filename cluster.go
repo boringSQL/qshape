@@ -41,12 +41,15 @@ type (
 		// Summed over the members, and nil unless EVERY member carried them: a partial
 		// sum understates the spill, which is the direction that makes "raise work_mem"
 		// advice wrong.
-		TempBlksRead    *int64                  `json:"temp_blks_read,omitempty"`
-		TempBlksWritten *int64                  `json:"temp_blks_written,omitempty"`
-		Params          []ParamAttribution      `json:"params,omitempty"`
-		Owners          map[string]string       `json:"owners,omitempty"`
-		RegresqlMeta    map[string]string       `json:"regresql_meta,omitempty"`
-		DynamicTagKeys  []DynamicKeyObservation `json:"dynamic_tag_keys,omitempty"`
+		TempBlksRead    *int64 `json:"temp_blks_read,omitempty"`
+		TempBlksWritten *int64 `json:"temp_blks_written,omitempty"`
+		// Summed like temp blocks; regresql sums the members itself.
+		SharedBlksHit  *int64                  `json:"shared_blks_hit,omitempty"`
+		SharedBlksRead *int64                  `json:"shared_blks_read,omitempty"`
+		Params         []ParamAttribution      `json:"params,omitempty"`
+		Owners         map[string]string       `json:"owners,omitempty"`
+		RegresqlMeta   map[string]string       `json:"regresql_meta,omitempty"`
+		DynamicTagKeys []DynamicKeyObservation `json:"dynamic_tag_keys,omitempty"`
 	}
 
 	DynamicKeyObservation struct {
@@ -80,11 +83,9 @@ func Group(queries []Query) ([]Cluster, error) {
 	return GroupWithPolicy(queries, tags.DefaultPolicy())
 }
 
-// sumTempBlocks totals an optional counter over a cluster's members, and returns nil as
-// soon as one member does not carry it. A partial sum would read as a smaller spill than
-// really happened, and understating a spill is what makes "raise work_mem" advice point
-// the wrong way.
-func sumTempBlocks(members []Query, pick func(Query) *int64) *int64 {
+// sumBlocks totals an optional counter over a cluster's members, and returns nil as soon
+// as one member does not carry it: a partial sum understates the work done.
+func sumBlocks(members []Query, pick func(Query) *int64) *int64 {
 	if len(members) == 0 {
 		return nil
 	}
@@ -97,6 +98,15 @@ func sumTempBlocks(members []Query, pick func(Query) *int64) *int64 {
 		total += *v
 	}
 	return &total
+}
+
+// sumClusterBlocks fills a cluster's block totals from its members, the same way whether
+// the members were grouped or the cluster is an unparseable singleton.
+func sumClusterBlocks(c *Cluster) {
+	c.TempBlksRead = sumBlocks(c.Members, func(q Query) *int64 { return q.TempBlksRead })
+	c.TempBlksWritten = sumBlocks(c.Members, func(q Query) *int64 { return q.TempBlksWritten })
+	c.SharedBlksHit = sumBlocks(c.Members, func(q Query) *int64 { return q.SharedBlksHit })
+	c.SharedBlksRead = sumBlocks(c.Members, func(q Query) *int64 { return q.SharedBlksRead })
 }
 
 func GroupWithPolicy(queries []Query, policy *tags.Policy) ([]Cluster, error) {
@@ -138,12 +148,10 @@ func GroupWithPolicy(queries []Query, policy *tags.Policy) ([]Cluster, error) {
 	}
 
 	for _, c := range groups {
-		c.TempBlksRead = sumTempBlocks(c.Members, func(q Query) *int64 { return q.TempBlksRead })
-		c.TempBlksWritten = sumTempBlocks(c.Members, func(q Query) *int64 { return q.TempBlksWritten })
+		sumClusterBlocks(c)
 	}
 	for i := range unparseable {
-		unparseable[i].TempBlksRead = unparseable[i].Members[0].TempBlksRead
-		unparseable[i].TempBlksWritten = unparseable[i].Members[0].TempBlksWritten
+		sumClusterBlocks(&unparseable[i])
 		if unparseable[i].TotalCalls > 0 {
 			unparseable[i].MeanExecTimeMs = unparseable[i].TotalExecTimeMs / float64(unparseable[i].TotalCalls)
 		}
