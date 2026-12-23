@@ -47,7 +47,7 @@ SELECT * FROM users WHERE email = $1;`
 // tag. Without this, sqlc-style names like `GetUserByID :one` would
 // pollute regresql stub filenames with a literal `-one` suffix.
 func TestParseHeader_SqlcCardinality(t *testing.T) {
-	for _, card := range []string{"one", "many", "exec", "execrows", "batchexec", "batchmany", "batchone", "copyfrom"} {
+	for _, card := range []string{"one", "many", "exec", "execrows", "execresult", "batchexec", "batchmany", "batchone", "copyfrom"} {
 		t.Run(card, func(t *testing.T) {
 			sql := "-- name: GetUserByID :" + card + "\nSELECT 1"
 			got := parseHeader(sql)

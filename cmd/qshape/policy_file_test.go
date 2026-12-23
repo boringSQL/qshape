@@ -32,6 +32,7 @@ func TestLoadPolicy_Override(t *testing.T) {
 	body := `{
 	  "stable": ["tenant_id"],
 	  "deny": ["traceparent"],
+	  "reserved": ["tenant_note"],
 	  "vendor_map": {"x.y": "controller"},
 	  "cardinality_promote_threshold": 50
 	}`
@@ -54,14 +55,37 @@ func TestLoadPolicy_Override(t *testing.T) {
 	if p.VendorMap["x.y"] != "controller" {
 		t.Errorf("vendor_map override missing")
 	}
+	if _, ok := p.Deny["traceparent"]; !ok {
+		t.Errorf("Deny should contain traceparent")
+	}
+	if _, ok := p.Deny["user_id"]; ok {
+		t.Errorf("Deny override should REPLACE defaults, but 'user_id' is still present")
+	}
+	if _, ok := p.Reserved["tenant_note"]; !ok {
+		t.Errorf("Reserved should contain tenant_note")
+	}
+	if _, ok := p.Reserved["name"]; ok {
+		t.Errorf("Reserved override should REPLACE defaults, but 'name' is still present")
+	}
 }
 
 // TestLoadPolicy_BadFile: a non-existent path produces an error, not
 // a silent fallback. Silent fallback would let typo'd --policy-file
 // args produce confusing default-classified output without warning.
 func TestLoadPolicy_BadFile(t *testing.T) {
-	_, err := loadPolicy("/nonexistent/path.json")
+	_, err := loadPolicy(filepath.Join(t.TempDir(), "missing.json"))
 	if err == nil {
 		t.Error("expected error for missing file")
+	}
+}
+
+func TestLoadPolicy_BadJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(path, []byte(`{"stable": [`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadPolicy(path)
+	if err == nil {
+		t.Fatal("expected error for malformed JSON")
 	}
 }

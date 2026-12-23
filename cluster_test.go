@@ -224,31 +224,6 @@ func TestGroupMemberOrderIndependentOfInputOrder(t *testing.T) {
 	}
 }
 
-// Alias-only variants collapse (reshape strips decorative aliases);
-// the LIMIT variant stays in its own cluster because LIMIT changes plan
-// shape and LIMIT subsumption is intentionally out of scope.
-func TestGroupORMVariantsCurrentBehavior(t *testing.T) {
-	in := []Query{
-		{Raw: "SELECT id, name FROM users WHERE id = $1", Calls: 1},
-		{Raw: "SELECT u.id, u.name FROM users u WHERE u.id = $1", Calls: 1},
-		{Raw: "SELECT id, name FROM users WHERE id = $1 LIMIT $2", Calls: 1},
-	}
-	out, err := Group(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(out) != 2 {
-		t.Errorf("expected 2 clusters (alias variants collapse, LIMIT stays separate), got %d", len(out))
-	}
-	total := int64(0)
-	for _, c := range out {
-		total += c.TotalCalls
-	}
-	if total != 3 {
-		t.Errorf("total calls across clusters = %d, want 3", total)
-	}
-}
-
 // Safe ORM variants — alias-only, optional AS, AND-predicate reorder —
 // must collapse to a single canonical fingerprint.
 func TestGroupORMVariantsCollapse(t *testing.T) {
@@ -267,6 +242,16 @@ func TestGroupORMVariantsCollapse(t *testing.T) {
 	}
 	if out[0].TotalCalls != int64(len(in)) {
 		t.Errorf("TotalCalls = %d, want %d", out[0].TotalCalls, len(in))
+	}
+
+	// LIMIT changes the plan shape and must stay in its own cluster.
+	withLimit := append(in, Query{Raw: "SELECT id, name FROM users WHERE id = $1 LIMIT $2", Calls: 1})
+	out, err = Group(withLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 {
+		t.Errorf("expected 2 clusters (alias variants collapse, LIMIT stays separate), got %d", len(out))
 	}
 }
 
@@ -350,89 +335,83 @@ func TestGroupDynamicTagKeysSorted(t *testing.T) {
 	}
 }
 
-// Temp blocks total over a cluster's members, and go unknown the moment one member does
-// not carry them: a partial sum reads as a smaller spill than really happened, and
-// understating a spill is what makes "raise work_mem" advice point the wrong way.
-func TestGroupSumsTempBlocks(t *testing.T) {
+// Block counters total over a cluster's members, and a partial sum goes unknown the
+// moment one member does not carry the field (a smaller total makes "raise work_mem"
+// advice point the wrong way). The other field still sums when its sibling is unknown.
+func TestGroupSumsBlockCounters(t *testing.T) {
 	n := func(v int64) *int64 { return &v }
-	both, err := Group([]Query{
-		{Raw: "SELECT * FROM t WHERE id = 1", QueryID: 1, Calls: 1, TempBlksRead: n(10), TempBlksWritten: n(4)},
-		{Raw: "SELECT * FROM t WHERE id = 2", QueryID: 2, Calls: 1, TempBlksRead: n(5), TempBlksWritten: n(1)},
-	})
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name       string
+		getA, getB func(Cluster) *int64
+		setA, setB func(*Query, *int64)
+	}{
+		{
+			"temp blocks",
+			func(c Cluster) *int64 { return c.TempBlksRead },
+			func(c Cluster) *int64 { return c.TempBlksWritten },
+			func(q *Query, v *int64) { q.TempBlksRead = v },
+			func(q *Query, v *int64) { q.TempBlksWritten = v },
+		},
+		{
+			"shared blocks",
+			func(c Cluster) *int64 { return c.SharedBlksHit },
+			func(c Cluster) *int64 { return c.SharedBlksRead },
+			func(q *Query, v *int64) { q.SharedBlksHit = v },
+			func(q *Query, v *int64) { q.SharedBlksRead = v },
+		},
 	}
-	if len(both) != 1 {
-		t.Fatalf("clusters = %d, want 1", len(both))
-	}
-	if both[0].TempBlksRead == nil || *both[0].TempBlksRead != 15 {
-		t.Fatalf("temp read = %v, want 15", both[0].TempBlksRead)
-	}
-	if both[0].TempBlksWritten == nil || *both[0].TempBlksWritten != 5 {
-		t.Fatalf("temp written = %v, want 5", both[0].TempBlksWritten)
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mk := func(raw string, a, b *int64) Query {
+				q := Query{Raw: raw, Calls: 1}
+				if a != nil {
+					tc.setA(&q, a)
+				}
+				if b != nil {
+					tc.setB(&q, b)
+				}
+				return q
+			}
 
-	partial, err := Group([]Query{
-		{Raw: "SELECT * FROM t WHERE id = 1", QueryID: 1, Calls: 1, TempBlksRead: n(10)},
-		{Raw: "SELECT * FROM t WHERE id = 2", QueryID: 2, Calls: 1},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if partial[0].TempBlksRead != nil {
-		t.Fatalf("temp read = %v, want unknown when a member did not carry it", *partial[0].TempBlksRead)
-	}
+			both, err := Group([]Query{
+				mk("SELECT * FROM t WHERE id = 1", n(10), n(4)),
+				mk("SELECT * FROM t WHERE id = 2", n(5), n(1)),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(both) != 1 {
+				t.Fatalf("clusters = %d, want 1", len(both))
+			}
+			if got := tc.getA(both[0]); got == nil || *got != 15 {
+				t.Fatalf("A = %v, want 15", got)
+			}
+			if got := tc.getB(both[0]); got == nil || *got != 5 {
+				t.Fatalf("B = %v, want 5", got)
+			}
 
-	none, err := Group([]Query{{Raw: "SELECT 1", QueryID: 1, Calls: 1}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if none[0].TempBlksRead != nil || none[0].TempBlksWritten != nil {
-		t.Fatal("a cluster nobody measured must not report zero blocks")
-	}
-}
+			partial, err := Group([]Query{
+				mk("SELECT * FROM t WHERE id = 1", n(10), n(4)),
+				mk("SELECT * FROM t WHERE id = 2", n(5), nil),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := tc.getA(partial[0]); got == nil || *got != 15 {
+				t.Fatalf("A = %v, want 15 from the members that carried it", got)
+			}
+			if got := tc.getB(partial[0]); got != nil {
+				t.Fatalf("B = %d, want unknown when a member did not carry it", *got)
+			}
 
-// Shared blocks total the same way: a cluster reports the block work its members did
-// (what triage ranks by), and says unknown rather than reporting a partial total.
-func TestGroupSumsSharedBlocks(t *testing.T) {
-	n := func(v int64) *int64 { return &v }
-	both, err := Group([]Query{
-		{Raw: "SELECT * FROM t WHERE id = 1", QueryID: 1, Calls: 1, SharedBlksHit: n(120), SharedBlksRead: n(3)},
-		{Raw: "SELECT * FROM t WHERE id = 2", QueryID: 2, Calls: 1, SharedBlksHit: n(80), SharedBlksRead: n(2)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(both) != 1 {
-		t.Fatalf("clusters = %d, want 1", len(both))
-	}
-	if both[0].SharedBlksHit == nil || *both[0].SharedBlksHit != 200 {
-		t.Fatalf("shared hit = %v, want 200", both[0].SharedBlksHit)
-	}
-	if both[0].SharedBlksRead == nil || *both[0].SharedBlksRead != 5 {
-		t.Fatalf("shared read = %v, want 5", both[0].SharedBlksRead)
-	}
-
-	partial, err := Group([]Query{
-		{Raw: "SELECT * FROM t WHERE id = 1", QueryID: 1, Calls: 1, SharedBlksHit: n(120), SharedBlksRead: n(3)},
-		{Raw: "SELECT * FROM t WHERE id = 2", QueryID: 2, Calls: 1, SharedBlksHit: n(80)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if partial[0].SharedBlksHit == nil || *partial[0].SharedBlksHit != 200 {
-		t.Fatalf("shared hit = %v, want 200 from the members that carried it", partial[0].SharedBlksHit)
-	}
-	if partial[0].SharedBlksRead != nil {
-		t.Fatalf("shared read = %v, want unknown when a member did not carry it", *partial[0].SharedBlksRead)
-	}
-
-	none, err := Group([]Query{{Raw: "SELECT 1", QueryID: 1, Calls: 1}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if none[0].SharedBlksHit != nil || none[0].SharedBlksRead != nil {
-		t.Fatal("a cluster nobody measured must not report zero blocks")
+			none, err := Group([]Query{mk("SELECT 1", nil, nil)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.getA(none[0]) != nil || tc.getB(none[0]) != nil {
+				t.Fatal("a cluster nobody measured must not report zero blocks")
+			}
+		})
 	}
 }
 

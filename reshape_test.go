@@ -32,6 +32,11 @@ func TestReshapeIdempotent(t *testing.T) {
 	cases := []string{
 		"SELECT u.id FROM users u WHERE u.id = $1 AND u.tenant_id = $2",
 		"SELECT id FROM users",
+		"SELECT id AS x FROM users",
+		"SELECT u.id FROM users u WHERE u.id = $1",
+		"SELECT id FROM users WHERE id = 42",
+		"SELECT id, name, email FROM users WHERE id = $1",
+		"INSERT INTO users (id, name) VALUES ($1, $2)",
 		"SELECT id FROM users WHERE b = $1 AND a = $2 AND c = $3",
 		"UPDATE users SET name = $1 WHERE id = $2",
 		"SELECT u.id, o.total FROM users u JOIN orders o ON o.user_id = u.id",
@@ -233,29 +238,32 @@ func TestReshapeCorrelatedRefInNestedSubqueryFrom(t *testing.T) {
 }
 
 // COALESCE is parsed as CoalesceExpr, not FuncCall. rewriteRefs must walk
-// its Args or aliases inside COALESCE survive after FROM-alias stripping
-// and the deparsed SQL references a missing table. Seen in a production
-// capture (attribute returned "missing FROM-clause entry for table \"o\"").
+// its Args or aliases inside COALESCE survive after FROM-alias stripping and
+// the deparsed SQL references a missing table. Seen in a production capture
+// (attribute returned "missing FROM-clause entry for table \"o\"").
 func TestReshapeCoalesceArgsGetRewritten(t *testing.T) {
-	got, err := Normalize("SELECT COALESCE(CAST(o.options -> $1 AS boolean), $2) FROM org.organization o LEFT JOIN org.workspace ON organization.id = workspace.org_id")
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct{ name, in, leaked string }{
+		{
+			"cast and alias",
+			"SELECT COALESCE(CAST(o.options -> $1 AS boolean), $2) FROM org.organization o LEFT JOIN org.workspace ON organization.id = workspace.org_id",
+			"o.options",
+		},
+		{
+			"nested func call",
+			"SELECT COALESCE(sum(pg_stat_get_live_tuples(c.oid)), $1) FROM pg_class c LEFT JOIN pg_namespace ON pg_namespace.oid = c.relnamespace WHERE c.relkind = $2",
+			"c.oid",
+		},
 	}
-	if strings.Contains(got, "o.options") {
-		t.Errorf("o.options not rewritten inside COALESCE: %q", got)
-	}
-}
-
-// sum(pg_stat_get_live_tuples(c.oid)) is a FuncCall nested in a FuncCall
-// nested in a CoalesceExpr. Before the fix, the outer CoalesceExpr was
-// skipped so c.oid was never reached.
-func TestReshapeCoalesceWithNestedFuncCallRef(t *testing.T) {
-	got, err := Normalize("SELECT COALESCE(sum(pg_stat_get_live_tuples(c.oid)), $1) FROM pg_class c LEFT JOIN pg_namespace ON pg_namespace.oid = c.relnamespace WHERE c.relkind = $2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(got, "c.oid") {
-		t.Errorf("c.oid not rewritten: %q", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Normalize(tc.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(got, tc.leaked) {
+				t.Errorf("%s not rewritten inside COALESCE: %q", tc.leaked, got)
+			}
+		})
 	}
 }
 

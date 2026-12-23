@@ -1,6 +1,9 @@
 package tags
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestClassify_RoutesByCategory is the headline test for the policy
 // layer. One synthetic Tag list, fed through Classify, should split
@@ -58,6 +61,7 @@ func TestClassify_ContentFirewall(t *testing.T) {
 	}{
 		{"email", "alice@example.com"},
 		{"jwt", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"},
+		{"long base64", strings.Repeat("A", 64)},
 		{"too-long", string(make([]byte, 300))},
 	}
 	for _, c := range cases {
