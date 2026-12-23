@@ -176,7 +176,7 @@ func attributeCluster(ctx context.Context, conn *pgx.Conn, cache *typecastCache,
 		// stays in aborted state and every following cluster fails with
 		// 25P02. ROLLBACK resets it before the next call.
 		_, _ = conn.Exec(ctx, "ROLLBACK")
-		_, _ = conn.Exec(ctx, "DEALLOCATE IF EXISTS _qshape_tmp")
+		_, _ = conn.Exec(ctx, "DEALLOCATE _qshape_tmp")
 		params = noneEntries(positions, err.Error())
 	} else {
 		params = attributeFromPlan(planJSON, positions)
