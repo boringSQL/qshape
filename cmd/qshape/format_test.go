@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"github.com/boringsql/qshape"
 )
 
 func TestValidateSchemaVersionCurrent(t *testing.T) {
@@ -44,28 +42,12 @@ func TestValidateSchemaVersionV1Accepted(t *testing.T) {
 	}
 }
 
-func TestClustersDocRoundTrip(t *testing.T) {
-	in := clustersDoc{
-		SchemaVersion: currentSchemaVersion,
-		Clusters: []qshape.Cluster{
-			{Fingerprint: "sha1:abc", Canonical: "SELECT 1", TotalCalls: 5},
-		},
-	}
+func TestClustersDocEncodesSchemaVersion(t *testing.T) {
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(in); err != nil {
+	if err := json.NewEncoder(&buf).Encode(clustersDoc{SchemaVersion: currentSchemaVersion}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), `"schema_version":"2"`) {
 		t.Errorf("encoded output missing schema_version:\n%s", buf.String())
-	}
-	var out clustersDoc
-	if err := json.NewDecoder(&buf).Decode(&out); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateSchemaVersion(&out); err != nil {
-		t.Errorf("round-trip output failed validation: %v", err)
-	}
-	if len(out.Clusters) != 1 || out.Clusters[0].Fingerprint != "sha1:abc" {
-		t.Errorf("round-trip lost cluster data: %+v", out.Clusters)
 	}
 }

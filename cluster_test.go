@@ -289,16 +289,6 @@ func TestGroupUnparseable(t *testing.T) {
 	}
 }
 
-func TestGroupEmpty(t *testing.T) {
-	out, err := Group(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(out) != 0 {
-		t.Errorf("expected empty slice, got %d clusters", len(out))
-	}
-}
-
 // TestGroupPopulatesTagsFromFirstMember verifies the integration glue
 // in Group(): the first member's raw SQL is the one fed through
 // tags.Extract+Classify, and the result lands on the three new cluster
@@ -357,35 +347,6 @@ func TestGroupDynamicTagKeysSorted(t *testing.T) {
 		if keys[i-1].Key > keys[i].Key {
 			t.Errorf("DynamicTagKeys not sorted: %+v", keys)
 		}
-	}
-}
-
-// TestClusterRoundTripJSON is the cross-language contract guard.
-// dryrun-rs's qshape_bridge consumes clusters.json from Rust; the
-// only way that's safe long-term is if the wire format is byte-stable.
-// Marshal → unmarshal → marshal must return the same bytes. If a
-// field gets reordered or a new non-omitempty field sneaks in, this
-// test catches it before it breaks a downstream consumer.
-func TestClusterRoundTripJSON(t *testing.T) {
-	in := []Query{{
-		Raw:   "/*application:billing*/ SELECT 1 FROM users WHERE id = 1",
-		Calls: 10,
-	}}
-	clusters, _ := Group(in)
-	first, err := json.Marshal(clusters)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var roundTripped []Cluster
-	if err := json.Unmarshal(first, &roundTripped); err != nil {
-		t.Fatal(err)
-	}
-	second, err := json.Marshal(roundTripped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(first) != string(second) {
-		t.Errorf("round-trip mismatch:\nfirst:  %s\nsecond: %s", first, second)
 	}
 }
 

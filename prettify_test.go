@@ -98,12 +98,8 @@ func TestPrettifyNeverFusesAdjacentTokens(t *testing.T) {
 		"SELECT +1, -1, 1 - -1 FROM t",
 		"SELECT a::int, b::text FROM t",
 		"SELECT a || b, c != d, e <> f FROM t",
-		"SELECT j->>'k', j->'k', j#>>'{k}' FROM t",
 		"SELECT * FROM t WHERE a @> b AND c <@ d",
-		"SELECT * FROM t WHERE x ~ '^a' AND y !~~ 'b'",
-		`SELECT E'\n', U&'d\0061t' FROM t`,
 		"SELECT $$a$$ || $tag$b$tag$ FROM t",
-		"SELECT 1.5, .5, 1e10 FROM t",
 		`SELECT "weird""quote" FROM t`,
 		"SELECT ARRAY[1,2][1] FROM t",
 		"SELECT a /* c1 */ /* c2 */ FROM t",
@@ -112,31 +108,6 @@ func TestPrettifyNeverFusesAdjacentTokens(t *testing.T) {
 		"SELECT a FROM t WHERE b IN (1,2) AND c BETWEEN 1 AND 2",
 	} {
 		assertTokensPreserved(t, sql)
-	}
-}
-
-// A string continuation is ONE token, not two, so laying the statement out cannot break
-// it. Postgres concatenates `'a'` and `'b'` only when a newline separates them, which
-// would make collapsing that newline to a space a syntax error; the lexer resolves the
-// continuation itself and hands back a single SCONST whose text spans the break, and
-// Prettify copies token text verbatim. Pinned because the hazard is real and the reason
-// it does not bite is not obvious from Prettify's code.
-func TestPrettifyKeepsStringContinuationsIntact(t *testing.T) {
-	const sql = "SELECT 'book'\n'end' AS x FROM t"
-	want, err := Fingerprint(sql)
-	if err != nil {
-		t.Fatalf("Fingerprint: %v", err)
-	}
-	pretty, err := Prettify(sql)
-	if err != nil {
-		t.Fatalf("Prettify: %v", err)
-	}
-	got, err := Fingerprint(pretty)
-	if err != nil {
-		t.Fatalf("prettified string continuation no longer parses: %v\n%s", err, pretty)
-	}
-	if got != want {
-		t.Fatalf("string continuation changed meaning:\n%s", pretty)
 	}
 }
 

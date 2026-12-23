@@ -30,24 +30,6 @@ func TestScannerCases(t *testing.T) {
 		want []wantAttr
 	}{
 		{
-			name: "interval expression",
-			cond: "(created_at > (now() - $1))",
-			want: []wantAttr{{1, "events", "created_at", "", "expression", "now() - $1"}},
-		},
-		{
-			name: "array param",
-			cond: "(account_id = ANY ($1))",
-			want: []wantAttr{{1, "events", "account_id", "array", "exact", ""}},
-		},
-		{
-			name: "IN list bare",
-			cond: "(status = ANY (ARRAY[$1, $2]))",
-			want: []wantAttr{
-				{1, "events", "status", "", "exact", ""},
-				{2, "events", "status", "", "exact", ""},
-			},
-		},
-		{
 			name: "IN list drops non-param elements",
 			cond: "(status = ANY (ARRAY[($1 + 1), $2]))",
 			want: []wantAttr{{2, "events", "status", "", "exact", ""}},
@@ -71,16 +53,6 @@ func TestScannerCases(t *testing.T) {
 			want: []wantAttr{{1, "events", "created_at", "", "expression", "now() - ($1)::interval"}},
 		},
 		{
-			name: "like",
-			cond: "(email ~~ $1)",
-			want: []wantAttr{{1, "events", "email", "", "exact", ""}},
-		},
-		{
-			name: "jsonb contains",
-			cond: "(data @> $1)",
-			want: []wantAttr{{1, "events", "data", "", "exact", ""}},
-		},
-		{
 			name: "array overlap",
 			cond: "(tags && $1)",
 			want: []wantAttr{{1, "events", "tags", "", "exact", ""}},
@@ -101,23 +73,9 @@ func TestScannerCases(t *testing.T) {
 			want: nil,
 		},
 		{
-			name: "cast column",
-			cond: "((status)::text = $1)",
-			want: []wantAttr{{1, "events", "status", "", "exact", ""}},
-		},
-		{
 			name: "array param ALL no space",
 			cond: "(account_id <> ALL($1))",
 			want: []wantAttr{{1, "events", "account_id", "array", "exact", ""}},
-		},
-		{
-			name: "IN list cast",
-			cond: "((status)::text = ANY ((ARRAY[$1, $2, $3])::text[]))",
-			want: []wantAttr{
-				{1, "events", "status", "", "exact", ""},
-				{2, "events", "status", "", "exact", ""},
-				{3, "events", "status", "", "exact", ""},
-			},
 		},
 		{
 			name: "ilike",

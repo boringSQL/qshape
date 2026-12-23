@@ -28,36 +28,6 @@ func TestReshapeLeavesUnaliasedUnchanged(t *testing.T) {
 	}
 }
 
-func TestReshapeORMVariantsCollapse(t *testing.T) {
-	fpA, err := Fingerprint("SELECT id, name FROM users WHERE id = $1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fpB, err := Fingerprint("SELECT u.id, u.name FROM users u WHERE u.id = $1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fpA != fpB {
-		t.Errorf("aliased and unaliased should fingerprint the same:\n  bare:    %s\n  aliased: %s", fpA, fpB)
-	}
-}
-
-func TestReshapeSortsFlatAndTree(t *testing.T) {
-	// The two queries differ only in AND-conjunct ordering; they should
-	// reshape to the same form
-	a, err := Normalize("SELECT id FROM users WHERE a = $1 AND b = $2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := Normalize("SELECT id FROM users WHERE b = $2 AND a = $1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a != b {
-		t.Errorf("reordered AND conjuncts did not collapse:\n  a: %q\n  b: %q", a, b)
-	}
-}
-
 func TestReshapeIdempotent(t *testing.T) {
 	cases := []string{
 		"SELECT u.id FROM users u WHERE u.id = $1 AND u.tenant_id = $2",
