@@ -27,34 +27,28 @@ var paramRE = regexp.MustCompile(`\$(\d+)`)
 
 func regresqlStubCmd() *cobra.Command {
 	var (
-		inPath      string
-		outDir      string
-		top         int
-		minCalls    int64
-		fixturePath string
-		samplesPer  int
+		inPath   string
+		outDir   string
+		top      int
+		minCalls int64
 	)
 	cmd := &cobra.Command{
 		Use:   "regresql-stub",
-		Short: "Generate regresql sql/ + plans/ skeletons from clusters.json",
-		Long: `Walk a clusters.json and emit regresql sql/ + plans/ skeletons for
-the top N clusters.
+		Short: "Generate regresql sql/ skeletons from clusters.json",
+		Long: `Walk a clusters.json and emit regresql sql/ skeletons for the top N
+clusters.
 
-Each cluster becomes a .sql file (canonical SQL with $N → :paramN) and
-a YAML plan with REPLACE_ME test cases. If --fixture is set and the
-clusters were first run through 'qshape attribute', plan YAMLs are
-auto-populated with real sampled values.`,
+Each cluster becomes a .sql file (canonical SQL with $N → :paramN).
+Plan YAML generation is temporarily disabled.`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runRegresqlStub(inPath, outDir, top, minCalls, fixturePath, samplesPer)
+			return runRegresqlStub(inPath, outDir, top, minCalls)
 		},
 	}
 	cmd.Flags().StringVar(&inPath, "in", "", "input clusters.json (default: stdin)")
 	cmd.Flags().StringVar(&outDir, "out", "regresql-stubs", "output directory")
 	cmd.Flags().IntVar(&top, "top", 10, "number of top clusters to emit")
 	cmd.Flags().Int64Var(&minCalls, "min-calls", 0, "skip clusters with total_calls <= this")
-	cmd.Flags().StringVar(&fixturePath, "fixture", "", "fixturize-format JSON used to auto-fill plan YAMLs")
-	cmd.Flags().IntVar(&samplesPer, "samples", 2, "test cases to emit per query (sampled from fixture if available)")
 	return cmd
 }
 
@@ -120,20 +114,8 @@ func (f *fixtureDoc) sampleValues(schema, table, column string, n int) []any {
 	return out
 }
 
-func runRegresqlStub(inPath, outDir string, top int, minCalls int64, fixturePath string, samplesPer int) error {
+func runRegresqlStub(inPath, outDir string, top int, minCalls int64) error {
 	// TODO: plans/ generation is temporarily disabled — only sql/ stubs are created
-	_, _ = fixturePath, samplesPer
-	// var fix *fixtureDoc
-	// if fixturePath != "" {
-	// 	var err error
-	// 	fix, err = loadFixture(fixturePath)
-	// 	if err != nil {
-	// 		return err
-	// 	}
-	// }
-	// if samplesPer < 1 {
-	// 	samplesPer = 1
-	// }
 	doc, err := loadClustersDoc(inPath)
 	if err != nil {
 		return err
@@ -143,10 +125,6 @@ func runRegresqlStub(inPath, outDir string, top int, minCalls int64, fixturePath
 	if err := os.MkdirAll(sqlDir, 0o755); err != nil {
 		return err
 	}
-	// plansDir := filepath.Join(outDir, "plans")
-	// if err := os.MkdirAll(plansDir, 0o755); err != nil {
-	// 	return err
-	// }
 
 	emitted := 0
 	for _, c := range doc.Clusters {
@@ -162,17 +140,12 @@ func runRegresqlStub(inPath, outDir string, top int, minCalls int64, fixturePath
 
 		emitted++
 		slug := stubSlugFor(emitted, c)
-		sql, _ := rewriteParams(c.Canonical)
+		sql := rewriteParams(c.Canonical)
 
 		sqlPath := filepath.Join(sqlDir, slug+".sql")
 		if err := writeSQLStub(sqlPath, slug, c, sql); err != nil {
 			return err
 		}
-		// planPath := filepath.Join(plansDir, slug+"_"+slug+".yaml")
-		// values := sampleValuesForParams(params, c.Params, fix, samplesPer)
-		// if err := writePlanStub(planPath, params, values); err != nil {
-		// 	return err
-		// }
 	}
 
 	fmt.Fprintf(os.Stderr, "wrote %d stubs to %s\n", emitted, outDir)
@@ -210,26 +183,11 @@ func syntheticName(owners map[string]string) string {
 	return strings.Join(parts, "-")
 }
 
-// rewriteParams replaces $N with :paramN and returns the sorted unique
-// param names discovered. $1 → :param1, $2 → :param2, ...
-func rewriteParams(sql string) (string, []string) {
-	seen := map[string]struct{}{}
-	out := paramRE.ReplaceAllStringFunc(sql, func(m string) string {
-		n := m[1:]
-		name := "param" + n
-		seen[name] = struct{}{}
-		return ":" + name
+// rewriteParams replaces $N with :paramN. $1 → :param1, $2 → :param2, ...
+func rewriteParams(sql string) string {
+	return paramRE.ReplaceAllStringFunc(sql, func(m string) string {
+		return ":param" + m[1:]
 	})
-	names := make([]string, 0, len(seen))
-	for n := range seen {
-		names = append(names, n)
-	}
-	sort.Slice(names, func(i, j int) bool {
-		ni, _ := strconv.Atoi(strings.TrimPrefix(names[i], "param"))
-		nj, _ := strconv.Atoi(strings.TrimPrefix(names[j], "param"))
-		return ni < nj
-	})
-	return out, names
 }
 
 func writeSQLStub(path, slug string, c qshape.Cluster, sql string) error {

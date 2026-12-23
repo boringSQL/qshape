@@ -119,8 +119,8 @@ func TestAttributeCondPreservesExactOverHeuristic(t *testing.T) {
 	}
 	// First hit: exact
 	attributeCond("(u.user_id = $1)", aliases, "", "", "exact", ctx)
-	// Second hit that would be heuristic on a different relation
-	attributeCond("(user_id = $1)", map[string]tableRef{}, "public", "other_table", "exact", ctx)
+	// Second hit is a heuristic guess at a different relation
+	attributeCond("(outer.x = $1)", map[string]tableRef{}, "public", "other_table", "exact", ctx)
 
 	a := ctx.byPosition[1]
 	if a.Table != "user_account" || a.Confidence != "exact" {

@@ -19,7 +19,11 @@ func reshape(tree *pg_query.ParseResult) error {
 			continue
 		}
 		reshapeNode(raw.Stmt)
-		walkFixups(raw.Stmt)
+		WalkNodes(raw.Stmt, func(node *pg_query.Node) {
+			if fc, ok := node.Node.(*pg_query.Node_FuncCall); ok {
+				fixExtractFieldIdent(fc.FuncCall)
+			}
+		})
 		renumberParams(raw.Stmt)
 	}
 
@@ -228,159 +232,6 @@ func forEachChild(n *pg_query.Node, f func(*pg_query.Node)) {
 		for _, a := range v.MinMaxExpr.Args {
 			f(a)
 		}
-	}
-}
-
-// walkFixups walks the whole tree applying AST-level deparse fixups that are
-// independent of scope/alias rewriting
-func walkFixups(n *pg_query.Node) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_FuncCall:
-		fixExtractFieldIdent(v.FuncCall)
-		for _, a := range v.FuncCall.Args {
-			walkFixups(a)
-		}
-	case *pg_query.Node_SelectStmt:
-		s := v.SelectStmt
-		for _, t := range s.TargetList {
-			walkFixups(t)
-		}
-		for _, f := range s.FromClause {
-			walkFixups(f)
-		}
-		walkFixups(s.WhereClause)
-		walkFixups(s.HavingClause)
-		for _, g := range s.GroupClause {
-			walkFixups(g)
-		}
-		for _, o := range s.SortClause {
-			walkFixups(o)
-		}
-		walkFixups(s.LimitOffset)
-		walkFixups(s.LimitCount)
-		if s.WithClause != nil {
-			for _, cte := range s.WithClause.Ctes {
-				if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-					walkFixups(c.CommonTableExpr.Ctequery)
-				}
-			}
-		}
-		if s.Larg != nil {
-			walkFixups(&pg_query.Node{Node: &pg_query.Node_SelectStmt{SelectStmt: s.Larg}})
-		}
-		if s.Rarg != nil {
-			walkFixups(&pg_query.Node{Node: &pg_query.Node_SelectStmt{SelectStmt: s.Rarg}})
-		}
-	case *pg_query.Node_UpdateStmt:
-		u := v.UpdateStmt
-		for _, t := range u.TargetList {
-			walkFixups(t)
-		}
-		walkFixups(u.WhereClause)
-		for _, f := range u.FromClause {
-			walkFixups(f)
-		}
-		for _, r := range u.ReturningList {
-			walkFixups(r)
-		}
-		if u.WithClause != nil {
-			for _, cte := range u.WithClause.Ctes {
-				if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-					walkFixups(c.CommonTableExpr.Ctequery)
-				}
-			}
-		}
-	case *pg_query.Node_DeleteStmt:
-		d := v.DeleteStmt
-		walkFixups(d.WhereClause)
-		for _, u := range d.UsingClause {
-			walkFixups(u)
-		}
-		for _, r := range d.ReturningList {
-			walkFixups(r)
-		}
-		if d.WithClause != nil {
-			for _, cte := range d.WithClause.Ctes {
-				if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-					walkFixups(c.CommonTableExpr.Ctequery)
-				}
-			}
-		}
-	case *pg_query.Node_InsertStmt:
-		i := v.InsertStmt
-		walkFixups(i.SelectStmt)
-		for _, r := range i.ReturningList {
-			walkFixups(r)
-		}
-		if i.WithClause != nil {
-			for _, cte := range i.WithClause.Ctes {
-				if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-					walkFixups(c.CommonTableExpr.Ctequery)
-				}
-			}
-		}
-	case *pg_query.Node_ResTarget:
-		walkFixups(v.ResTarget.Val)
-	case *pg_query.Node_AExpr:
-		walkFixups(v.AExpr.Lexpr)
-		walkFixups(v.AExpr.Rexpr)
-	case *pg_query.Node_BoolExpr:
-		for _, a := range v.BoolExpr.Args {
-			walkFixups(a)
-		}
-	case *pg_query.Node_TypeCast:
-		walkFixups(v.TypeCast.Arg)
-	case *pg_query.Node_List:
-		for _, a := range v.List.Items {
-			walkFixups(a)
-		}
-	case *pg_query.Node_NullTest:
-		walkFixups(v.NullTest.Arg)
-	case *pg_query.Node_BooleanTest:
-		walkFixups(v.BooleanTest.Arg)
-	case *pg_query.Node_CoalesceExpr:
-		for _, a := range v.CoalesceExpr.Args {
-			walkFixups(a)
-		}
-	case *pg_query.Node_MinMaxExpr:
-		for _, a := range v.MinMaxExpr.Args {
-			walkFixups(a)
-		}
-	case *pg_query.Node_AArrayExpr:
-		for _, e := range v.AArrayExpr.Elements {
-			walkFixups(e)
-		}
-	case *pg_query.Node_RowExpr:
-		for _, a := range v.RowExpr.Args {
-			walkFixups(a)
-		}
-	case *pg_query.Node_SubLink:
-		walkFixups(v.SubLink.Subselect)
-		walkFixups(v.SubLink.Testexpr)
-	case *pg_query.Node_JoinExpr:
-		walkFixups(v.JoinExpr.Larg)
-		walkFixups(v.JoinExpr.Rarg)
-		walkFixups(v.JoinExpr.Quals)
-	case *pg_query.Node_RangeSubselect:
-		walkFixups(v.RangeSubselect.Subquery)
-	case *pg_query.Node_RangeFunction:
-		for _, fn := range v.RangeFunction.Functions {
-			walkFixups(fn)
-		}
-	case *pg_query.Node_CaseExpr:
-		walkFixups(v.CaseExpr.Arg)
-		walkFixups(v.CaseExpr.Defresult)
-		for _, a := range v.CaseExpr.Args {
-			walkFixups(a)
-		}
-	case *pg_query.Node_CaseWhen:
-		walkFixups(v.CaseWhen.Expr)
-		walkFixups(v.CaseWhen.Result)
-	case *pg_query.Node_SortBy:
-		walkFixups(v.SortBy.Node)
 	}
 }
 

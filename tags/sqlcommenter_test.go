@@ -47,38 +47,33 @@ func TestParseSqlcommenter_EscapedQuote(t *testing.T) {
 	}
 }
 
-// TestParseSqlcommenter_EmbeddedStarSlash covers the spec's
-// "injection-safe" requirement: a raw `*/` inside a value would
-// terminate the SQL comment early. The spec mandates encoding it as
-// `%2A%2F`. If a buggy writer emits raw `*/`, the parser must
-// terminate at that point and discard the remainder rather than
-// panic or read past the comment boundary.
-func TestParseSqlcommenter_EmbeddedStarSlash(t *testing.T) {
-	sql := "SELECT 1 /*controller='good',action='bad*/"
-	got := parseSqlcommenter(sql)
-	if v, _ := findTag(got, "controller"); v != "good" {
-		t.Errorf("controller = %q", v)
+// Malformed input must soft-fail to the pairs read before the problem.
+// Both shapes trim to a block ending in */, so the final */ is the comment
+// terminator; only the first has a raw */ inside a value.
+func TestParseSqlcommenter_Malformed(t *testing.T) {
+	cases := []struct {
+		name  string
+		sql   string
+		key   string
+		value string
+	}{
+		{"embedded */ in value", "SELECT 1 /*controller='good',action='ba*/d'*/", "controller", "good"},
+		{"unterminated quote", "SELECT 1 /*controller='ok',action='unclosed*/", "controller", "ok"},
 	}
-	if _, ok := findTag(got, "action"); ok {
-		t.Errorf("action should be discarded on malformed input")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := parseSqlcommenter(c.sql)
+			if v, _ := findTag(got, c.key); v != c.value {
+				t.Errorf("%s = %q, want %q", c.key, v, c.value)
+			}
+			if _, ok := findTag(got, "action"); ok {
+				t.Error("action should be discarded on malformed input")
+			}
+		})
 	}
 }
 
-// TestParseSqlcommenter_MalformedMissingQuote ensures the parser
-// returns soft-failure (whatever pairs it managed to read) on
-// missing closing quotes, not a panic. Real-world tag writers can
-// truncate output mid-statement and we have to survive it.
-func TestParseSqlcommenter_MalformedMissingQuote(t *testing.T) {
-	sql := "SELECT 1 /*controller='ok',action='unclosed*/"
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("parser panicked on malformed input: %v", r)
-		}
-	}()
-	_ = parseSqlcommenter(sql)
-}
-
-// TestParseSqlcommenter_EmptyValue confirms `key=''` produces a tag
+// TestParseSqlcommenter_EmptyValue confirms `key=”` produces a tag
 // with empty value rather than being dropped. Whether downstream
 // chooses to keep or skip empty values is the classifier's call;
 // the parser preserves what's there.

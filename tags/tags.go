@@ -11,14 +11,14 @@ type (
 	}
 
 	DynamicKeyObservation struct {
-		Key                  string
-		ValueCardinalitySeen int
+		Key                  string `json:"key"`
+		ValueCardinalitySeen int    `json:"value_cardinality_seen"`
 	}
 
 	ClassifiedTags struct {
-		Owners       map[string]string
-		RegresqlMeta map[string]string
-		DynamicKeys  []DynamicKeyObservation
+		Owners       map[string]string       `json:"owners,omitempty"`
+		RegresqlMeta map[string]string       `json:"regresql_meta,omitempty"`
+		DynamicKeys  []DynamicKeyObservation `json:"dynamic_tag_keys,omitempty"`
 	}
 
 	Policy struct {
@@ -38,18 +38,22 @@ const (
 )
 
 func Extract(rawSQL string) []Tag {
-	if t := parseHeader(rawSQL); len(t) > 0 {
-		return t
-	}
-	if t := parseSqlcommenter(rawSQL); len(t) > 0 {
-		return t
-	}
-	if t := parseMarginalia(rawSQL); len(t) > 0 {
-		return t
-	}
-	if t := parseBareComment(rawSQL); len(t) > 0 {
-		return t
-	}
-	return nil
+	_, t := extractFormat(rawSQL)
+	return t
 }
 
+func extractFormat(rawSQL string) (Format, []Tag) {
+	if t := parseHeader(rawSQL); len(t) > 0 {
+		return FormatHeader, t
+	}
+	if t := parseSqlcommenter(rawSQL); len(t) > 0 {
+		return FormatSqlcommenter, t
+	}
+	if t := parseMarginalia(rawSQL); len(t) > 0 {
+		return FormatMarginalia, t
+	}
+	if t := parseBareComment(rawSQL); len(t) > 0 {
+		return FormatBareComment, t
+	}
+	return 0, nil
+}

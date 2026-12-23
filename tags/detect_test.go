@@ -6,8 +6,8 @@ import "testing"
 // SQL, does DetectFormat point at the right parser?". Each case
 // represents one of the four supported tag conventions seen in the
 // wild (custom header, sqlcommenter, marginalia, bare-comment) plus a
-// negative case (untagged SQL). If you add a fifth format, add a row
-// here AND extend the dispatch switch in Extract.
+// negative case (untagged SQL). DetectFormat and Extract share
+// extractFormat, so this also covers production routing.
 func TestDetectFormat(t *testing.T) {
 	cases := []struct {
 		name string
@@ -39,6 +39,10 @@ func TestDetectFormat(t *testing.T) {
 		// A `--` line variant of bare-comment: free-form text with no
 		// `:` separator (otherwise it'd be a header).
 		{"bare-line", "-- some free form comment\nSELECT 1", FormatBareComment, true},
+
+		// A malformed sqlcommenter trailer still routes to sqlcommenter,
+		// matching what Extract returns (prefix tag), not marginalia.
+		{"sqlcommenter-malformed", "SELECT 1 /*controller='good',action='bad*/", FormatSqlcommenter, true},
 
 		// Negative case: vanilla SQL with no comments at all. Must
 		// return (0, false) so callers can skip the parse entirely.

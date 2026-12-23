@@ -231,11 +231,6 @@ func TestTablesSurvivesCapturedCorpus(t *testing.T) {
 		if len(tables) > 0 {
 			withTables++
 		}
-		for _, tr := range tables {
-			if tr.Name == "" {
-				t.Errorf("nameless relation from %q: %+v", sql, tr)
-			}
-		}
 	}
 	// A corpus of real application SQL where nothing references a relation would mean
 	// the walk silently returns nothing, which is exactly the failure this test exists

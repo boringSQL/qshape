@@ -11,7 +11,7 @@ import (
 // through extract-tags, get classified JSON out. This is the
 // shell-pipeline use case: `cat auto_explain.log | qshape extract-tags | jq`.
 // Locks in the public CLI shape: stdin → stdout JSON with the same
-// owners/regresql_meta/dynamic_keys fields as clusters.json.
+// owners/regresql_meta/dynamic_tag_keys fields as clusters.json.
 func TestRunExtractTags_Sqlcommenter(t *testing.T) {
 	in := strings.NewReader("SELECT 1 /*controller='X',traceparent='abc'*/")
 	var out bytes.Buffer
@@ -19,10 +19,10 @@ func TestRunExtractTags_Sqlcommenter(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got struct {
-		Owners      map[string]string `json:"Owners"`
+		Owners      map[string]string `json:"owners"`
 		DynamicKeys []struct {
-			Key string `json:"Key"`
-		} `json:"DynamicKeys"`
+			Key string `json:"key"`
+		} `json:"dynamic_tag_keys"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v\noutput:\n%s", err, out.String())
@@ -49,5 +49,12 @@ func TestRunExtractTags_Untagged(t *testing.T) {
 	var out bytes.Buffer
 	if err := runExtractTags("", in, &out); err != nil {
 		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v\noutput:\n%s", err, out.String())
+	}
+	if len(got) != 0 {
+		t.Errorf("untagged SQL should produce empty object, got %s", out.String())
 	}
 }

@@ -11,13 +11,10 @@ import (
 )
 
 func TestRewriteParams(t *testing.T) {
-	got, names := rewriteParams("SELECT id FROM users WHERE id = $1 AND tenant_id = $2 AND id = $1")
+	got := rewriteParams("SELECT id FROM users WHERE id = $1 AND tenant_id = $2 AND id = $1")
 	want := "SELECT id FROM users WHERE id = :param1 AND tenant_id = :param2 AND id = :param1"
 	if got != want {
 		t.Errorf("rewrite mismatch:\n got: %s\nwant: %s", got, want)
-	}
-	if len(names) != 2 || names[0] != "param1" || names[1] != "param2" {
-		t.Errorf("unexpected names: %v", names)
 	}
 }
 
