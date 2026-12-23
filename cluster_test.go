@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-var (
-	jsonMarshal   = json.Marshal
-	jsonUnmarshal = json.Unmarshal
-)
-
 func TestGroupAggregatesCalls(t *testing.T) {
 	in := []Query{
 		{Raw: "SELECT id FROM users WHERE id = 1", Calls: 100},
@@ -377,15 +372,15 @@ func TestClusterRoundTripJSON(t *testing.T) {
 		Calls: 10,
 	}}
 	clusters, _ := Group(in)
-	first, err := jsonMarshal(clusters)
+	first, err := json.Marshal(clusters)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var roundTripped []Cluster
-	if err := jsonUnmarshal(first, &roundTripped); err != nil {
+	if err := json.Unmarshal(first, &roundTripped); err != nil {
 		t.Fatal(err)
 	}
-	second, err := jsonMarshal(roundTripped)
+	second, err := json.Marshal(roundTripped)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +507,7 @@ func TestClusterSharedBlocksJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := jsonMarshal(clusters)
+	first, err := json.Marshal(clusters)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,13 +517,13 @@ func TestClusterSharedBlocksJSON(t *testing.T) {
 		}
 	}
 	var back []Cluster
-	if err := jsonUnmarshal(first, &back); err != nil {
+	if err := json.Unmarshal(first, &back); err != nil {
 		t.Fatal(err)
 	}
 	if back[0].SharedBlksHit == nil || *back[0].SharedBlksHit != 0 {
 		t.Fatalf("shared hit after round-trip = %v, want 0", back[0].SharedBlksHit)
 	}
-	second, err := jsonMarshal(back)
+	second, err := json.Marshal(back)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +533,7 @@ func TestClusterSharedBlocksJSON(t *testing.T) {
 
 	var legacy []Cluster
 	old := []byte(`[{"fingerprint":"abc","canonical":"SELECT 1","members":[{"raw":"SELECT 1","calls":10}],"total_calls":10}]`)
-	if err := jsonUnmarshal(old, &legacy); err != nil {
+	if err := json.Unmarshal(old, &legacy); err != nil {
 		t.Fatal(err)
 	}
 	if legacy[0].SharedBlksHit != nil || legacy[0].SharedBlksRead != nil {

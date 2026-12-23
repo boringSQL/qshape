@@ -8,20 +8,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/boringsql/qshape"
 	"github.com/boringsql/qshape/tags"
 	"github.com/spf13/cobra"
 )
-
-type fixtureDoc struct {
-	Tables map[string]struct {
-		Columns []string `json:"columns"`
-		Rows    [][]any  `json:"rows"`
-	} `json:"tables"`
-}
 
 var paramRE = regexp.MustCompile(`\$(\d+)`)
 
@@ -50,68 +42,6 @@ Plan YAML generation is temporarily disabled.`,
 	cmd.Flags().IntVar(&top, "top", 10, "number of top clusters to emit")
 	cmd.Flags().Int64Var(&minCalls, "min-calls", 0, "skip clusters with total_calls <= this")
 	return cmd
-}
-
-//lint:ignore U1000 plans/ generation is temporarily disabled
-func loadFixture(path string) (*fixtureDoc, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var fix fixtureDoc
-	if err := json.NewDecoder(f).Decode(&fix); err != nil {
-		return nil, fmt.Errorf("decode fixture: %w", err)
-	}
-	return &fix, nil
-}
-
-// sampleValues returns up to n non-null values from schema.table.column.
-// Returns nil if the table or column isn't present in the fixture.
-func (f *fixtureDoc) sampleValues(schema, table, column string, n int) []any {
-	if f == nil {
-		return nil
-	}
-	keys := []string{schema + "." + table, table, "public." + table}
-	var tbl *struct {
-		Columns []string `json:"columns"`
-		Rows    [][]any  `json:"rows"`
-	}
-	for _, k := range keys {
-		if t, ok := f.Tables[k]; ok {
-			t := t
-			tbl = &t
-			break
-		}
-	}
-	if tbl == nil {
-		return nil
-	}
-	idx := -1
-	for i, c := range tbl.Columns {
-		if c == column {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return nil
-	}
-	out := make([]any, 0, n)
-	for _, row := range tbl.Rows {
-		if idx >= len(row) {
-			continue
-		}
-		v := row[idx]
-		if v == nil {
-			continue
-		}
-		out = append(out, v)
-		if len(out) >= n {
-			break
-		}
-	}
-	return out
 }
 
 func runRegresqlStub(inPath, outDir string, top int, minCalls int64) error {
@@ -217,99 +147,6 @@ func writeSQLStub(path, slug string, c qshape.Cluster, sql string) error {
 		b.WriteString("\n")
 	}
 	return os.WriteFile(path, []byte(b.String()), 0o644)
-}
-
-// writePlanStub maps paramN → list of sample values (one per test case).
-// If values[p] is empty or absent, the plan uses REPLACE_ME.
-//
-//lint:ignore U1000 plans/ generation is temporarily disabled
-func writePlanStub(path string, params []string, values map[string][]any) error {
-	var b strings.Builder
-	if len(params) == 0 {
-		b.WriteString("\"1\": {}\n")
-		return os.WriteFile(path, []byte(b.String()), 0o644)
-	}
-
-	numCases := 2
-	for _, vs := range values {
-		if len(vs) > numCases {
-			numCases = len(vs)
-		}
-	}
-	for i := 0; i < numCases; i++ {
-		fmt.Fprintf(&b, "%q:\n", strconv.Itoa(i+1))
-		for _, p := range params {
-			vs := values[p]
-			if i < len(vs) {
-				fmt.Fprintf(&b, "  %s: %s\n", p, yamlScalar(vs[i]))
-			} else {
-				fmt.Fprintf(&b, "  %s: REPLACE_ME\n", p)
-			}
-		}
-		b.WriteString("\n")
-	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
-}
-
-// sampleValuesForParams maps paramN → []sample-values, using the cluster's
-// attribution + fixture. Params without attribution get no values (caller
-// emits REPLACE_ME).
-func sampleValuesForParams(paramNames []string, attrs []qshape.ParamAttribution, fix *fixtureDoc, n int) map[string][]any {
-	out := map[string][]any{}
-	if fix == nil || len(attrs) == 0 {
-		return out
-	}
-	byPos := map[int]qshape.ParamAttribution{}
-	for _, a := range attrs {
-		byPos[a.Position] = a
-	}
-	for _, pname := range paramNames {
-		posStr := strings.TrimPrefix(pname, "param")
-		pos, err := strconv.Atoi(posStr)
-		if err != nil {
-			continue
-		}
-		a, ok := byPos[pos]
-		if !ok || a.Table == "" || a.Column == "" {
-			continue
-		}
-		// Only a plain scalar column comparison can be sampled directly; an
-		// array, limit/offset or expression needs a value the fixture can't
-		// supply.
-		if a.Kind != "" || a.Shape != "" || (a.Confidence != "exact" && a.Confidence != "heuristic") {
-			continue
-		}
-		vals := fix.sampleValues(a.Schema, a.Table, a.Column, n)
-		if len(vals) > 0 {
-			out[pname] = vals
-		}
-	}
-	return out
-}
-
-// yamlScalar renders a sample value as a YAML scalar. We keep it simple —
-// numbers and bools unquoted, strings double-quoted with escaping, nil → ~.
-func yamlScalar(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return "~"
-	case bool:
-		return strconv.FormatBool(x)
-	case float64:
-		if x == float64(int64(x)) {
-			return strconv.FormatInt(int64(x), 10)
-		}
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case int, int64:
-		return fmt.Sprintf("%d", x)
-	case string:
-		esc := strings.ReplaceAll(x, `\`, `\\`)
-		esc = strings.ReplaceAll(esc, `"`, `\"`)
-		return `"` + esc + `"`
-	default:
-		b, _ := json.Marshal(x)
-		return string(b)
-	}
 }
 
 func loadClustersDoc(path string) (*clustersDoc, error) {
