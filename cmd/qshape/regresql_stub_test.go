@@ -10,10 +10,24 @@ import (
 )
 
 func TestRewriteParams(t *testing.T) {
-	got := rewriteParams("SELECT id FROM users WHERE id = $1 AND tenant_id = $2 AND id = $1")
-	want := "SELECT id FROM users WHERE id = :param1 AND tenant_id = :param2 AND id = :param1"
-	if got != want {
-		t.Errorf("rewrite mismatch:\n got: %s\nwant: %s", got, want)
+	cases := []struct{ name, in, want string }{
+		{
+			"placeholders",
+			"SELECT id FROM users WHERE id = $1 AND tenant_id = $2 AND id = $1",
+			"SELECT id FROM users WHERE id = :param1 AND tenant_id = :param2 AND id = :param1",
+		},
+		{
+			"literals untouched",
+			"SELECT '$1' AS tag, $$price $2$$ AS label FROM t WHERE id = $12",
+			"SELECT '$1' AS tag, $$price $2$$ AS label FROM t WHERE id = :param12",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rewriteParams(tc.in); got != tc.want {
+				t.Errorf("rewrite mismatch:\n got: %s\nwant: %s", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/boringsql/qshape"
 	"github.com/boringsql/qshape/tags"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"github.com/spf13/cobra"
 )
 
@@ -114,10 +115,26 @@ func syntheticName(owners map[string]string) string {
 }
 
 // rewriteParams replaces $N with :paramN. $1 → :param1, $2 → :param2, ...
+// Only PARAM tokens are rewritten, not $N text inside string literals.
 func rewriteParams(sql string) string {
-	return paramRE.ReplaceAllStringFunc(sql, func(m string) string {
-		return ":param" + m[1:]
-	})
+	res, err := pg_query.Scan(sql)
+	if err != nil {
+		return paramRE.ReplaceAllStringFunc(sql, func(m string) string {
+			return ":param" + m[1:]
+		})
+	}
+	var b strings.Builder
+	var last int32
+	for _, tok := range res.Tokens {
+		if tok.Token != pg_query.Token_PARAM {
+			continue
+		}
+		b.WriteString(sql[last:tok.Start])
+		b.WriteString(":param" + sql[tok.Start+1:tok.End])
+		last = tok.End
+	}
+	b.WriteString(sql[last:])
+	return b.String()
 }
 
 func writeSQLStub(path, slug string, c qshape.Cluster, sql string) error {
