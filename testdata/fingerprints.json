@@ -146,7 +146,7 @@
   },
   {
     "raw": "SELECT (ARRAY[$1, $2])[$3] FROM t",
-    "fingerprint": "",
+    "fingerprint": "sha1:664de4bcedd3196f",
     "canonical": "SELECT (ARRAY[$1, $2])[$3] FROM t"
   },
   {
