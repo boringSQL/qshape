@@ -1,7 +1,7 @@
 package qshape
 
 import (
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 )
 
 // CostKeyPrefix marks a sort-insensitive cost key. Deliberately not "sha1:"

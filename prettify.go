@@ -3,7 +3,7 @@ package qshape
 import (
 	"strings"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 )
 
 // Prettify re-indents a statement for display: line breaks at clause boundaries,

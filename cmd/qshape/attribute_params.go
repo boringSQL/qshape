@@ -4,7 +4,7 @@ import (
 	"sort"
 
 	"github.com/boringsql/qshape"
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 )
 
 // paramsFromTree returns the distinct $N positions ascending plus LIMIT/OFFSET
@@ -20,7 +20,7 @@ func paramsFromTree(canonical string) (positions []int, limits map[int]string) {
 		if raw == nil || raw.Stmt == nil {
 			continue
 		}
-		qshape.WalkNodes(raw.Stmt, func(n *pg_query.Node) {
+		pg_query.WalkNodes(raw.Stmt, func(n *pg_query.Node) {
 			switch v := n.Node.(type) {
 			case *pg_query.Node_ParamRef:
 				seen[int(v.ParamRef.Number)] = true

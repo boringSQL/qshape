@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 )
 
 // The guarantee that makes Prettify safe to put in front of a user: it moves

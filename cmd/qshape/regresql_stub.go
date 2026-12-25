@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/boringsql/qshape"
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 	"github.com/boringsql/qshape/tags"
-	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"github.com/spf13/cobra"
 )
 

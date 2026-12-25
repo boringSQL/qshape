@@ -3,8 +3,7 @@ package qshape
 import (
 	"sort"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
-	"google.golang.org/protobuf/reflect/protoreflect"
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 )
 
 // TableRef is one relation a statement references.
@@ -52,8 +51,8 @@ func Tables(sql string) ([]TableRef, error) {
 
 	var refs []TableRef
 	ctes := map[string]bool{}
-	walkMessages(tree.ProtoReflect(), func(m protoreflect.Message) {
-		switch msg := m.Interface().(type) {
+	pg_query.WalkMessages(tree, func(m any) {
+		switch msg := m.(type) {
 		case *pg_query.RangeVar:
 			if msg.Relname != "" {
 				refs = append(refs, TableRef{Schema: msg.Schemaname, Name: msg.Relname})
@@ -84,41 +83,4 @@ func Tables(sql string) ([]TableRef, error) {
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
-}
-
-// walkMessages visits every message in a parse tree, generically.
-//
-// Deliberately reflective rather than a type switch over node kinds: relations hide in
-// places a hand-written walker forgets (a MERGE's source relation, an ON CONFLICT
-// target, a LATERAL function's arguments, a set operation's arms), and each forgotten
-// case is a query that silently reports no tables. Range visits only populated fields,
-// so unset messages cost nothing.
-//
-// Range's iteration order is UNDEFINED. Tables is deterministic only because it
-// collects CTE names in a full pass before filtering, and sorts at the end; fusing the
-// filter into the walk, or dropping the sort because the walk "looks ordered", makes
-// the output depend on map order and the tests pass most of the time.
-func walkMessages(m protoreflect.Message, visit func(protoreflect.Message)) {
-	visit(m)
-	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-		switch {
-		case fd.IsMap():
-			if fd.MapValue().Kind() == protoreflect.MessageKind {
-				v.Map().Range(func(_ protoreflect.MapKey, mv protoreflect.Value) bool {
-					walkMessages(mv.Message(), visit)
-					return true
-				})
-			}
-		case fd.IsList():
-			if fd.Kind() == protoreflect.MessageKind {
-				l := v.List()
-				for i := 0; i < l.Len(); i++ {
-					walkMessages(l.Get(i).Message(), visit)
-				}
-			}
-		case fd.Kind() == protoreflect.MessageKind:
-			walkMessages(v.Message(), visit)
-		}
-		return true
-	})
 }

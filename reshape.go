@@ -3,8 +3,7 @@ package qshape
 import (
 	"sort"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
-	"google.golang.org/protobuf/proto"
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 )
 
 // reshape rewrites a parsed tree so that decorative table aliases are
@@ -19,7 +18,7 @@ func reshape(tree *pg_query.ParseResult) error {
 			continue
 		}
 		reshapeNode(raw.Stmt)
-		WalkNodes(raw.Stmt, func(node *pg_query.Node) {
+		pg_query.WalkNodes(raw.Stmt, func(node *pg_query.Node) {
 			if fc, ok := node.Node.(*pg_query.Node_FuncCall); ok {
 				fixExtractFieldIdent(fc.FuncCall)
 			}
@@ -62,7 +61,7 @@ func renumberParams(root *pg_query.Node) {
 // WalkNodes, not forEachChild: a missed node type lets two params
 // collapse onto the same $N.
 func collectParams(n *pg_query.Node, out map[int32]bool) {
-	WalkNodes(n, func(node *pg_query.Node) {
+	pg_query.WalkNodes(n, func(node *pg_query.Node) {
 		if p, ok := node.Node.(*pg_query.Node_ParamRef); ok {
 			out[p.ParamRef.Number] = true
 		}
@@ -70,7 +69,7 @@ func collectParams(n *pg_query.Node, out map[int32]bool) {
 }
 
 func applyParamRemap(n *pg_query.Node, remap map[int32]int32) {
-	WalkNodes(n, func(node *pg_query.Node) {
+	pg_query.WalkNodes(n, func(node *pg_query.Node) {
 		if p, ok := node.Node.(*pg_query.Node_ParamRef); ok {
 			if nn, has := remap[p.ParamRef.Number]; has {
 				p.ParamRef.Number = nn
@@ -815,7 +814,7 @@ func argSortKey(n *pg_query.Node) string {
 	if n == nil {
 		return ""
 	}
-	b, err := proto.Marshal(n)
+	b, err := pg_query.MarshalNode(n)
 	if err != nil {
 		return ""
 	}

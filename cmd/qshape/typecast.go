@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 	"github.com/jackc/pgx/v5"
-	pg_query "github.com/pganalyze/pg_query_go/v6"
 )
 
 // typecastCache caches pg_proc lookups keyed by schema|name|arity. A nil

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pg_query "github.com/boringsql/qshape/internal/pgparse"
 )
 
 func TestReshapeStripsSingleTableAlias(t *testing.T) {
@@ -351,7 +351,7 @@ func paramCounts(t *testing.T, sql string) map[int32]int {
 		if raw == nil {
 			continue
 		}
-		WalkNodes(raw.Stmt, func(n *pg_query.Node) {
+		pg_query.WalkNodes(raw.Stmt, func(n *pg_query.Node) {
 			if p, ok := n.Node.(*pg_query.Node_ParamRef); ok {
 				counts[p.ParamRef.Number]++
 			}
