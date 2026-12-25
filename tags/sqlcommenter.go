@@ -6,16 +6,11 @@ import (
 )
 
 func parseSqlcommenter(rawSQL string) []Tag {
-	s := strings.TrimRight(rawSQL, " \t\r\n;")
-	if !strings.HasSuffix(s, "*/") {
+	body, ok := trailingBlock(strings.TrimRight(rawSQL, " \t\r\n;"))
+	if !ok || isHint(body) {
 		return nil
 	}
-	open := strings.LastIndex(s, "/*")
-	if open < 0 {
-		return nil
-	}
-	body := strings.TrimSpace(s[open+2 : len(s)-2])
-	return parseSqlcommenterBody(body)
+	return parseSqlcommenterBody(strings.TrimSpace(body))
 }
 
 func parseSqlcommenterBody(body string) []Tag {

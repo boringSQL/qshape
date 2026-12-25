@@ -21,7 +21,11 @@ func parseBareComment(rawSQL string) []Tag {
 
 func bareCommentBody(s string) string {
 	for _, block := range edgeBlockComments(s) {
-		if body := strings.TrimSpace(block); body != "" {
+		if block.trailing && isSqlcommenterBody(block.body) {
+			continue
+		}
+		body := strings.TrimSpace(block.body)
+		if body != "" {
 			return body
 		}
 	}

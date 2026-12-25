@@ -91,9 +91,8 @@ func TestParseSqlcommenter_EmptyValue(t *testing.T) {
 
 // TestParseSqlcommenter_RepeatedKey: per spec, lex-sort and unique
 // keys are the writer's responsibility. The parser doesn't dedupe —
-// callers downstream are expected to handle it (the Classify pass
-// puts a single value into the Owners map, last-wins). This test
-// just locks in that we don't silently drop one.
+// callers downstream handle repeated keys as conflicts or distinct
+// cardinality. This test locks in that we don't silently drop one.
 func TestParseSqlcommenter_RepeatedKey(t *testing.T) {
 	sql := "SELECT 1 /*controller='A',controller='B'*/"
 	got := parseSqlcommenter(sql)

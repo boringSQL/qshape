@@ -46,12 +46,10 @@ type (
 		Owners         map[string]string       `json:"owners,omitempty"`
 		RegresqlMeta   map[string]string       `json:"regresql_meta,omitempty"`
 		DynamicTagKeys []DynamicKeyObservation `json:"dynamic_tag_keys,omitempty"`
+		TagConflicts   []string                `json:"tag_conflicts,omitempty"`
 	}
 
-	DynamicKeyObservation struct {
-		Key                  string `json:"key"`
-		ValueCardinalitySeen int    `json:"value_cardinality_seen"`
-	}
+	DynamicKeyObservation = tags.DynamicKeyObservation
 
 	ParamAttribution struct {
 		Position int    `json:"position"`
@@ -76,7 +74,7 @@ type (
 // Fingerprinting already uses all cores; callers should not fan Group out across their
 // own worker pool.
 func Group(queries []Query) ([]Cluster, error) {
-	return GroupWithPolicy(queries, tags.DefaultPolicy())
+	return GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
 }
 
 // sumBlocks totals an optional counter over a cluster's members, and returns nil as soon
@@ -105,7 +103,7 @@ func sumClusterBlocks(c *Cluster) {
 	c.SharedBlksRead = sumBlocks(c.Members, func(q Query) *int64 { return q.SharedBlksRead })
 }
 
-func GroupWithPolicy(queries []Query, policy *tags.Policy) ([]Cluster, error) {
+func GroupWithPolicy(queries []Query, policy *tags.ClassificationPolicy) ([]Cluster, error) {
 	groups := make(map[string]*Cluster)
 	var unparseable []Cluster
 
@@ -154,7 +152,7 @@ func GroupWithPolicy(queries []Query, policy *tags.Policy) ([]Cluster, error) {
 	}
 
 	if policy == nil {
-		policy = tags.DefaultPolicy()
+		policy = tags.DefaultClassificationPolicy()
 	}
 	out := make([]Cluster, 0, len(groups)+len(unparseable))
 	for _, c := range groups {
@@ -198,8 +196,7 @@ func GroupWithPolicy(queries []Query, policy *tags.Policy) ([]Cluster, error) {
 
 // sortMembers makes member order deterministic (QueryID, then Raw):
 // pg_stat_statements ties permute between captures, and consumers hashing
-// the member list would read that as a change. Also pins which member
-// applyTags reads.
+// the member list would read that as a change.
 func sortMembers(c *Cluster) {
 	sort.Slice(c.Members, func(i, j int) bool {
 		if c.Members[i].QueryID != c.Members[j].QueryID {
@@ -234,24 +231,17 @@ func firstQueryID(c Cluster) int64 {
 	return c.Members[0].QueryID
 }
 
-func applyTags(c *Cluster, policy *tags.Policy) {
+func applyTags(c *Cluster, policy *tags.ClassificationPolicy) {
 	if len(c.Members) == 0 {
 		return
 	}
-	extracted := tags.Extract(c.Members[0].Raw)
-	if len(extracted) == 0 {
-		return
+	raws := make([]string, len(c.Members))
+	for i, m := range c.Members {
+		raws[i] = m.Raw
 	}
-	classified := tags.Classify(extracted, policy)
+	classified := tags.ClassifyMany(raws, policy)
 	c.Owners = classified.Owners
 	c.RegresqlMeta = classified.RegresqlMeta
-	if len(classified.DynamicKeys) > 0 {
-		c.DynamicTagKeys = make([]DynamicKeyObservation, len(classified.DynamicKeys))
-		for i, d := range classified.DynamicKeys {
-			c.DynamicTagKeys[i] = DynamicKeyObservation{Key: d.Key, ValueCardinalitySeen: d.ValueCardinalitySeen}
-		}
-		sort.Slice(c.DynamicTagKeys, func(i, j int) bool {
-			return c.DynamicTagKeys[i].Key < c.DynamicTagKeys[j].Key
-		})
-	}
+	c.TagConflicts = classified.TagConflicts
+	c.DynamicTagKeys = classified.DynamicKeys
 }

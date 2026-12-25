@@ -274,13 +274,9 @@ func TestGroupUnparseable(t *testing.T) {
 	}
 }
 
-// TestGroupPopulatesTagsFromFirstMember verifies the integration glue
-// in Group(): the first member's raw SQL is the one fed through
-// tags.Extract+Classify, and the result lands on the three new cluster
-// fields. This is the "Tier 1 lottery-winner" attribution path
-// — pg_stat_statements has already chosen a single SQL per bucket, so
-// member[0] is the only sample we'll ever see.
-func TestGroupPopulatesTagsFromFirstMember(t *testing.T) {
+// TestGroupPopulatesTagsFromMembers verifies the integration glue in Group():
+// tags are aggregated across every member and land on the cluster fields.
+func TestGroupPopulatesTagsFromMembers(t *testing.T) {
 	in := []Query{
 		{Raw: "/*application:billing,controller:orders*/ SELECT id FROM users WHERE id = 1", Calls: 50},
 		{Raw: "/*application:billing,controller:orders*/ SELECT id FROM users WHERE id = 999", Calls: 50},

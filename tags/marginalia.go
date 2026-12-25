@@ -3,12 +3,26 @@ package tags
 import "strings"
 
 func parseMarginalia(rawSQL string) []Tag {
-	for _, body := range edgeBlockComments(rawSQL) {
-		if tags := parseMarginaliaBody(body); len(tags) > 0 {
+	for _, c := range edgeBlockComments(rawSQL) {
+		// A sqlcommenter trailer, including a truncated one, belongs to
+		// sqlcommenter and must not leak quoted values into marginalia.
+		if c.trailing && isSqlcommenterBody(c.body) {
+			continue
+		}
+		if tags := parseMarginaliaBody(c.body); len(tags) > 0 {
 			return tags
 		}
 	}
 	return nil
+}
+
+func isSqlcommenterBody(body string) bool {
+	body = strings.TrimLeft(strings.TrimSpace(body), ", \t")
+	eq := strings.IndexByte(body, '=')
+	if eq <= 0 || strings.ContainsAny(body[:eq], ":,") {
+		return false
+	}
+	return strings.HasPrefix(body[eq+1:], "'")
 }
 
 func parseMarginaliaBody(body string) []Tag {

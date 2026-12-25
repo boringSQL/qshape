@@ -14,7 +14,7 @@ import (
 
 // groupSerialReference is the pre-parallel implementation, kept as the oracle:
 // GroupWithPolicy must agree with it cluster for cluster, member for member.
-func groupSerialReference(queries []Query, policy *tags.Policy) []Cluster {
+func groupSerialReference(queries []Query, policy *tags.ClassificationPolicy) []Cluster {
 	groups := make(map[string]*Cluster)
 	var unparseable []Cluster
 
@@ -50,7 +50,7 @@ func groupSerialReference(queries []Query, policy *tags.Policy) []Cluster {
 		}
 	}
 	if policy == nil {
-		policy = tags.DefaultPolicy()
+		policy = tags.DefaultClassificationPolicy()
 	}
 	out := make([]Cluster, 0, len(groups)+len(unparseable))
 	for _, c := range groups {
@@ -132,11 +132,11 @@ func TestGroupMatchesSerialReference(t *testing.T) {
 		t.Fatalf("corpus too small to be meaningful: %d queries", len(queries))
 	}
 
-	got, err := GroupWithPolicy(queries, tags.DefaultPolicy())
+	got, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
 	if err != nil {
 		t.Fatalf("GroupWithPolicy: %v", err)
 	}
-	want := groupSerialReference(queries, tags.DefaultPolicy())
+	want := groupSerialReference(queries, tags.DefaultClassificationPolicy())
 
 	if len(got) != len(want) {
 		t.Fatalf("cluster count: got=%d want=%d", len(got), len(want))
@@ -163,7 +163,7 @@ func TestGroupMatchesSerialReference(t *testing.T) {
 func TestGroupIsDeterministic(t *testing.T) {
 	queries := corpusQueries(t)
 
-	first, err := GroupWithPolicy(queries, tags.DefaultPolicy())
+	first, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
 	if err != nil {
 		t.Fatalf("GroupWithPolicy: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestGroupIsDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	for run := 0; run < 5; run++ {
-		got, err := GroupWithPolicy(queries, tags.DefaultPolicy())
+		got, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
 		if err != nil {
 			t.Fatalf("run %d: %v", run, err)
 		}
@@ -194,7 +194,7 @@ func TestGroupPreservesMembers(t *testing.T) {
 	for _, id := range shuffled {
 		queries = append(queries, Query{Raw: stmt, QueryID: id, Calls: 1})
 	}
-	got, err := GroupWithPolicy(queries, tags.DefaultPolicy())
+	got, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
 	if err != nil {
 		t.Fatalf("GroupWithPolicy: %v", err)
 	}
@@ -331,7 +331,7 @@ func BenchmarkGroupWithPolicy(b *testing.B) {
 		b.Run(fmt.Sprintf("%s/%dB", width.name, size/len(queries)), func(b *testing.B) {
 			b.SetBytes(int64(size))
 			for i := 0; i < b.N; i++ {
-				if _, err := GroupWithPolicy(queries, tags.DefaultPolicy()); err != nil {
+				if _, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy()); err != nil {
 					b.Fatal(err)
 				}
 			}

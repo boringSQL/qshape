@@ -42,7 +42,7 @@ or keyword/value form (host=... user=... dbname=...).`,
 	cmd.Flags().Int64Var(&minCalls, "min-calls", 0, "exclude queries with calls <= this value")
 	cmd.Flags().IntVar(&limit, "limit", 0, "limit to top N by total_exec_time (0 = no limit)")
 	cmd.Flags().StringVar(&database, "database", "", "filter to a specific database name (default: all)")
-	cmd.Flags().StringVar(&policyPath, "policy-file", "", "JSON policy override for tag classification")
+	addTagPolicyFileFlag(cmd, &policyPath)
 	return cmd
 }
 

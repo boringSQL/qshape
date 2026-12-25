@@ -16,8 +16,8 @@ type policyFile struct {
 	CardinalityPromoteThreshold int               `json:"cardinality_promote_threshold"`
 }
 
-func loadPolicy(path string) (*tags.Policy, error) {
-	p := tags.DefaultPolicy()
+func loadPolicy(path string) (*tags.ClassificationPolicy, error) {
+	p := tags.DefaultClassificationPolicy()
 	if path == "" {
 		return p, nil
 	}
@@ -33,8 +33,8 @@ func loadPolicy(path string) (*tags.Policy, error) {
 	if len(pf.Stable) > 0 {
 		p.Stable = setFromSlice(pf.Stable)
 	}
-	if len(pf.Deny) > 0 {
-		p.Deny = setFromSlice(pf.Deny)
+	for _, k := range pf.Deny {
+		p.Deny[k] = struct{}{}
 	}
 	if len(pf.Reserved) > 0 {
 		p.Reserved = setFromSlice(pf.Reserved)

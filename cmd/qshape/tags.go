@@ -13,10 +13,10 @@ import (
 
 func tagsCmd() *cobra.Command {
 	var (
-		inPath          string
-		byKey           string
-		showPromotable  bool
-		policyFilePath  string
+		inPath         string
+		byKey          string
+		showPromotable bool
+		policyFilePath string
 	)
 	cmd := &cobra.Command{
 		Use:   "tags",
@@ -29,7 +29,7 @@ func tagsCmd() *cobra.Command {
 	cmd.Flags().StringVar(&inPath, "in", "", "input clusters.json (default: stdin)")
 	cmd.Flags().StringVar(&byKey, "by", "", "group clusters by this Owners key (e.g. application, controller)")
 	cmd.Flags().BoolVar(&showPromotable, "show-promotable", false, "list dynamic keys with cardinality ≤ threshold")
-	cmd.Flags().StringVar(&policyFilePath, "policy-file", "", "JSON policy override (re-classifies in-memory)")
+	addTagPolicyFileFlag(cmd, &policyFilePath)
 	return cmd
 }
 
@@ -47,7 +47,7 @@ func runTags(inPath, byKey string, showPromotable bool, policyPath string, out i
 	}
 	switch {
 	case showPromotable:
-		return emitPromotable(out, doc.Clusters, policy.CardinalityPromoteThreshold)
+		return emitPromotable(out, doc.Clusters, policy)
 	case byKey != "":
 		return emitGroupBy(out, doc.Clusters, byKey)
 	default:
@@ -55,29 +55,21 @@ func runTags(inPath, byKey string, showPromotable bool, policyPath string, out i
 	}
 }
 
-func reclassify(clusters []qshape.Cluster, policy *tags.Policy) {
+func reclassify(clusters []qshape.Cluster, policy *tags.ClassificationPolicy) {
 	for i := range clusters {
 		c := &clusters[i]
 		if len(c.Members) == 0 {
 			continue
 		}
-		extracted := tags.Extract(c.Members[0].Raw)
-		if len(extracted) == 0 {
-			c.Owners, c.RegresqlMeta, c.DynamicTagKeys = nil, nil, nil
-			continue
+		raws := make([]string, len(c.Members))
+		for j, m := range c.Members {
+			raws[j] = m.Raw
 		}
-		cl := tags.Classify(extracted, policy)
+		cl := tags.ClassifyMany(raws, policy)
 		c.Owners = cl.Owners
 		c.RegresqlMeta = cl.RegresqlMeta
-		c.DynamicTagKeys = nil
-		for _, d := range cl.DynamicKeys {
-			c.DynamicTagKeys = append(c.DynamicTagKeys, qshape.DynamicKeyObservation{
-				Key: d.Key, ValueCardinalitySeen: d.ValueCardinalitySeen,
-			})
-		}
-		sort.Slice(c.DynamicTagKeys, func(i, j int) bool {
-			return c.DynamicTagKeys[i].Key < c.DynamicTagKeys[j].Key
-		})
+		c.TagConflicts = cl.TagConflicts
+		c.DynamicTagKeys = cl.DynamicKeys
 	}
 }
 
@@ -132,38 +124,59 @@ func emitGroupBy(out io.Writer, clusters []qshape.Cluster, key string) error {
 	return nil
 }
 
-func emitPromotable(out io.Writer, clusters []qshape.Cluster, threshold int) error {
+func emitPromotable(out io.Writer, clusters []qshape.Cluster, policy *tags.ClassificationPolicy) error {
 	type row struct {
 		key         string
 		cardinality int
 		calls       int64
 		clusters    int
 	}
+	var raws []string
+	for _, c := range clusters {
+		for _, m := range c.Members {
+			if m.Raw != "" {
+				raws = append(raws, m.Raw)
+			}
+		}
+	}
+	globalCard := map[string]int{}
+	if len(raws) > 0 {
+		for _, d := range tags.ClassifyMany(raws, policy).DynamicKeys {
+			globalCard[d.Key] = d.ValueCardinalitySeen
+		}
+	}
+
 	agg := map[string]*row{}
 	for _, c := range clusters {
 		for _, d := range c.DynamicTagKeys {
+			if _, denied := policy.Deny[d.Key]; denied {
+				continue
+			}
 			r, ok := agg[d.Key]
 			if !ok {
 				r = &row{key: d.Key}
 				agg[d.Key] = r
 			}
-			r.cardinality += d.ValueCardinalitySeen
+			if len(raws) > 0 {
+				r.cardinality = globalCard[d.Key]
+			} else {
+				r.cardinality += d.ValueCardinalitySeen
+			}
 			r.calls += c.TotalCalls
 			r.clusters++
 		}
 	}
 	out2 := make([]*row, 0, len(agg))
 	for _, r := range agg {
-		if r.cardinality <= threshold {
+		if r.cardinality > 0 && r.cardinality <= policy.CardinalityPromoteThreshold {
 			out2 = append(out2, r)
 		}
 	}
 	sort.Slice(out2, func(i, j int) bool { return out2[i].calls > out2[j].calls })
-	fmt.Fprintf(out, "promotable dynamic keys (cardinality ≤ %d):\n", threshold)
+	fmt.Fprintf(out, "promotable dynamic keys (cardinality ≤ %d):\n", policy.CardinalityPromoteThreshold)
 	fmt.Fprintf(out, "%-30s %12s %10s %10s\n", "key", "cardinality", "calls", "clusters")
 	for _, r := range out2 {
 		fmt.Fprintf(out, "%-30s %12d %10d %10d\n", r.key, r.cardinality, r.calls, r.clusters)
 	}
 	return nil
 }
-

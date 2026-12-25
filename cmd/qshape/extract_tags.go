@@ -19,7 +19,7 @@ func extractTagsCmd() *cobra.Command {
 			return runExtractTags(policyPath, os.Stdin, os.Stdout)
 		},
 	}
-	cmd.Flags().StringVar(&policyPath, "policy-file", "", "JSON policy override")
+	addTagPolicyFileFlag(cmd, &policyPath)
 	return cmd
 }
 

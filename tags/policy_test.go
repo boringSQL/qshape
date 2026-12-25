@@ -18,7 +18,7 @@ func TestClassify_RoutesByCategory(t *testing.T) {
 		{Key: "traceparent", Value: "abc", Format: FormatSqlcommenter},   // → DynamicKeys (denied)
 		{Key: "weird_thing", Value: "x", Format: FormatSqlcommenter},     // → DynamicKeys (unknown)
 	}
-	got := Classify(tags, DefaultPolicy())
+	got := Classify(tags, DefaultClassificationPolicy())
 	if got.Owners["controller"] != "Orders" {
 		t.Errorf("Owners[controller] = %q", got.Owners["controller"])
 	}
@@ -42,7 +42,7 @@ func TestClassify_RoutesByCategory(t *testing.T) {
 // allowlist gymnastics.
 func TestClassify_VendorMap(t *testing.T) {
 	tags := []Tag{{Key: "dd.service", Value: "billing", Format: FormatSqlcommenter}}
-	got := Classify(tags, DefaultPolicy())
+	got := Classify(tags, DefaultClassificationPolicy())
 	if got.Owners["application"] != "billing" {
 		t.Errorf("dd.service should normalize to application, got Owners=%+v", got.Owners)
 	}
@@ -67,7 +67,7 @@ func TestClassify_ContentFirewall(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			tags := []Tag{{Key: "application", Value: c.value, Format: FormatSqlcommenter}}
-			got := Classify(tags, DefaultPolicy())
+			got := Classify(tags, DefaultClassificationPolicy())
 			if _, ok := got.Owners["application"]; ok {
 				t.Errorf("%s value should be firewalled, but Owners[application] is set: %q", c.name, c.value)
 			}
@@ -78,9 +78,9 @@ func TestClassify_ContentFirewall(t *testing.T) {
 	}
 }
 
-// TestClassify_NilPolicy: callers passing nil get DefaultPolicy
+// TestClassify_NilPolicy: callers passing nil get DefaultClassificationPolicy
 // behavior. This is a small ergonomic guarantee — `Classify(t, nil)`
-// is shorthand for `Classify(t, DefaultPolicy())`.
+// is shorthand for `Classify(t, DefaultClassificationPolicy())`.
 func TestClassify_NilPolicy(t *testing.T) {
 	tags := []Tag{{Key: "controller", Value: "X"}}
 	got := Classify(tags, nil)
@@ -94,7 +94,7 @@ func TestClassify_NilPolicy(t *testing.T) {
 // because the wire format uses `omitempty` — allocating empty maps
 // would emit `"owners":{}` instead of omitting the field.
 func TestClassify_Empty(t *testing.T) {
-	got := Classify(nil, DefaultPolicy())
+	got := Classify(nil, DefaultClassificationPolicy())
 	if got.Owners != nil || got.RegresqlMeta != nil || got.DynamicKeys != nil {
 		t.Errorf("empty input should yield all-nil result, got %+v", got)
 	}

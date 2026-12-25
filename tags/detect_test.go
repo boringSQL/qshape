@@ -58,12 +58,10 @@ func TestDetectFormat(t *testing.T) {
 	}
 }
 
-// TestDetectStopsAtFirstMatch locks in the precedence order documented
-// in PLAN-TAGGING.md §6.9: header → sqlcommenter → marginalia → bare.
-// A statement carrying both a header AND a sqlcommenter trailer must
-// resolve to header, because mixing formats in one statement is not
-// supported and "first wins" is the only stable rule. If a future
-// change reorders detection, this test fails loudly.
+// TestDetectStopsAtFirstMatch locks in the precedence order:
+// header → sqlcommenter → marginalia → bare. A statement carrying both
+// a header and a sqlcommenter trailer resolves to header; extraction still
+// preserves distinct keys from each format.
 func TestDetectStopsAtFirstMatch(t *testing.T) {
 	sql := "-- name: x\nSELECT 1 /*controller='Y'*/"
 	got, ok := DetectFormat(sql)
