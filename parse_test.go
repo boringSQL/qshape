@@ -17,7 +17,7 @@ func TestParseInvalid(t *testing.T) {
 
 func TestParsedQueryConcurrentNormalize(t *testing.T) {
 	const sql = "SELECT u.id, u.name FROM users u WHERE u.id = $1"
-	const want = "SELECT id, name FROM users WHERE id = $1"
+	const want = "SELECT users.id, users.name FROM users WHERE users.id = $1"
 
 	parsed, err := Parse(sql)
 	if err != nil {

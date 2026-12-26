@@ -228,8 +228,8 @@ func TestGroupMemberOrderIndependentOfInputOrder(t *testing.T) {
 // must collapse to a single canonical fingerprint.
 func TestGroupORMVariantsCollapse(t *testing.T) {
 	in := []Query{
-		{Raw: "SELECT id, name FROM users WHERE id = $1 AND status = $2", Calls: 1},
-		{Raw: "SELECT id, name FROM users WHERE status = $2 AND id = $1", Calls: 1},
+		{Raw: "SELECT users.id, users.name FROM users WHERE users.id = $1 AND users.status = $2", Calls: 1},
+		{Raw: "SELECT users.id, users.name FROM users WHERE users.status = $2 AND users.id = $1", Calls: 1},
 		{Raw: "SELECT u.id, u.name FROM users u WHERE u.id = $1 AND u.status = $2", Calls: 1},
 		{Raw: "SELECT u.id, u.name FROM users AS u WHERE u.status = $2 AND u.id = $1", Calls: 1},
 	}
@@ -245,7 +245,7 @@ func TestGroupORMVariantsCollapse(t *testing.T) {
 	}
 
 	// LIMIT changes the plan shape and must stay in its own cluster.
-	withLimit := append(in, Query{Raw: "SELECT id, name FROM users WHERE id = $1 LIMIT $2", Calls: 1})
+	withLimit := append(in, Query{Raw: "SELECT users.id, users.name FROM users WHERE users.id = $1 LIMIT $2", Calls: 1})
 	out, err = Group(withLimit)
 	if err != nil {
 		t.Fatal(err)

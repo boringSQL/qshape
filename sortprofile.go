@@ -143,28 +143,21 @@ func sortClausesOf(sql string) []string {
 		return nil
 	}
 	var out []string
-	var walk func(n *pg_query.Node)
-	walk = func(n *pg_query.Node) {
-		if n == nil {
-			return
+	pg_query.WalkMessagesPreOrder(tree, func(m any) bool {
+		if n, ok := m.(*pg_query.Node); ok {
+			if _, isSort := n.Node.(*pg_query.Node_SortBy); isSort {
+				return false
+			}
 		}
-		if _, ok := n.Node.(*pg_query.Node_SortBy); ok {
-			return
-		}
-		if s, ok := n.Node.(*pg_query.Node_SelectStmt); ok && s.SelectStmt != nil && len(s.SelectStmt.SortClause) > 0 {
-			text := deparseSortClause(s.SelectStmt.SortClause)
+		if s, ok := m.(*pg_query.SelectStmt); ok && s != nil && len(s.SortClause) > 0 {
+			text := deparseSortClause(s.SortClause)
 			if text == "" {
 				text = unrenderableSort
 			}
 			out = append(out, text)
 		}
-		forEachChild(n, walk)
-	}
-	for _, raw := range tree.Stmts {
-		if raw != nil {
-			walk(raw.Stmt)
-		}
-	}
+		return true
+	})
 	return out
 }
 

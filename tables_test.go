@@ -163,7 +163,7 @@ func TestTables(t *testing.T) {
 
 	// The cloud extracts from qshape's own deparse, never from the operator's SQL, so
 	// every case must survive the round trip through Normalize. This is what actually
-	// exercises the extractor against reshaped predicates, renumbered params and
+	// exercises the extractor against reshaped predicates, preserved param holes and
 	// rewritten aliases rather than against hand-written SQL.
 	for _, tc := range cases {
 		t.Run("canonical/"+tc.name, func(t *testing.T) {

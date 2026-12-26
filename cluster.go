@@ -214,8 +214,7 @@ func setCanonical(c *Cluster, canonicalByRaw map[string]string) {
 		return
 	}
 	raw := c.Members[0].Raw
-	// A miss means a cluster built outside GroupWithPolicy; raw is Normalize's own
-	// fallback.
+	// A miss means a cluster built outside GroupWithPolicy; leave the raw form.
 	canonical, ok := canonicalByRaw[raw]
 	if !ok {
 		canonical = raw

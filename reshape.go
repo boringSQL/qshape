@@ -3,820 +3,400 @@ package qshape
 import (
 	"sort"
 
-	pg_query "github.com/boringsql/qshape/internal/pgparse"
+	"github.com/boringsql/qshape/internal/pgparse"
+	"github.com/boringsql/qshape/internal/scope"
 )
 
-// reshape rewrites a parsed tree so that decorative table aliases are
-// stripped and commutative AND/OR conditions are ordered
-func reshape(tree *pg_query.ParseResult) error {
+// reshape rewrites a parsed tree into canonical form: scope-safe canonical
+// aliases and qualifiers, normalized EXTRACT fields, and safe boolean sorting.
+func reshape(tree *pgparse.ParseResult) error {
 	if tree == nil {
 		return nil
 	}
-
+	scope.RewriteAliases(tree)
 	for _, raw := range tree.Stmts {
 		if raw == nil || raw.Stmt == nil {
 			continue
 		}
-		reshapeNode(raw.Stmt)
-		pg_query.WalkNodes(raw.Stmt, func(node *pg_query.Node) {
-			if fc, ok := node.Node.(*pg_query.Node_FuncCall); ok {
-				fixExtractFieldIdent(fc.FuncCall)
+		pgparse.WalkNodes(raw.Stmt, func(node *pgparse.Node) {
+			if fc, ok := node.Node.(*pgparse.Node_FuncCall); ok {
+				normalizeExtractField(fc.FuncCall)
 			}
 		})
-		renumberParams(raw.Stmt)
+		sortBoolTree(raw.Stmt)
 	}
-
 	return nil
 }
 
-// renumberParams closes gaps in $N numbering left by fixups that dropped
-// ParamRefs (e.g. an EXTRACT field that used to be parameterised). EXPLAIN
-// (GENERIC_PLAN) won't plan a query that uses $2 without a $1.
-func renumberParams(root *pg_query.Node) {
-	used := map[int32]bool{}
-	collectParams(root, used)
-	if len(used) == 0 {
-		return
-	}
-	nums := make([]int32, 0, len(used))
-	for n := range used {
-		nums = append(nums, n)
-	}
-	sort.Slice(nums, func(i, j int) bool { return nums[i] < nums[j] })
-	remap := map[int32]int32{}
-	contiguous := true
-	for i, n := range nums {
-		newN := int32(i + 1)
-		if n != newN {
-			contiguous = false
-		}
-		remap[n] = newN
-	}
-	if contiguous {
-		return
-	}
-	applyParamRemap(root, remap)
-}
-
-// WalkNodes, not forEachChild: a missed node type lets two params
-// collapse onto the same $N.
-func collectParams(n *pg_query.Node, out map[int32]bool) {
-	pg_query.WalkNodes(n, func(node *pg_query.Node) {
-		if p, ok := node.Node.(*pg_query.Node_ParamRef); ok {
-			out[p.ParamRef.Number] = true
-		}
-	})
-}
-
-func applyParamRemap(n *pg_query.Node, remap map[int32]int32) {
-	pg_query.WalkNodes(n, func(node *pg_query.Node) {
-		if p, ok := node.Node.(*pg_query.Node_ParamRef); ok {
-			if nn, has := remap[p.ParamRef.Number]; has {
-				p.ParamRef.Number = nn
-			}
-		}
-	})
-}
-
-// forEachChild invokes f on every immediate child Node of n. A fixed set
-// of cases, not a full walk — WalkNodes covers every node type.
-// stripSortClause rides it; a miss leaves that subtree's ORDER BY in
-// place and fragments its CostKey.
-func forEachChild(n *pg_query.Node, f func(*pg_query.Node)) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_SelectStmt:
-		s := v.SelectStmt
-		for _, t := range s.TargetList {
-			f(t)
-		}
-		for _, fc := range s.FromClause {
-			f(fc)
-		}
-		f(s.WhereClause)
-		f(s.HavingClause)
-		for _, g := range s.GroupClause {
-			f(g)
-		}
-		for _, o := range s.SortClause {
-			f(o)
-		}
-		for _, d := range s.DistinctClause {
-			f(d)
-		}
-		f(s.LimitOffset)
-		f(s.LimitCount)
-		for _, v := range s.ValuesLists {
-			f(v)
-		}
-		if s.WithClause != nil {
-			for _, cte := range s.WithClause.Ctes {
-				if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-					f(c.CommonTableExpr.Ctequery)
-				}
-			}
-		}
-		if s.Larg != nil {
-			f(&pg_query.Node{Node: &pg_query.Node_SelectStmt{SelectStmt: s.Larg}})
-		}
-		if s.Rarg != nil {
-			f(&pg_query.Node{Node: &pg_query.Node_SelectStmt{SelectStmt: s.Rarg}})
-		}
-	case *pg_query.Node_UpdateStmt:
-		u := v.UpdateStmt
-		for _, t := range u.TargetList {
-			f(t)
-		}
-		f(u.WhereClause)
-		for _, fc := range u.FromClause {
-			f(fc)
-		}
-		for _, r := range u.ReturningList {
-			f(r)
-		}
-		if u.WithClause != nil {
-			for _, cte := range u.WithClause.Ctes {
-				if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-					f(c.CommonTableExpr.Ctequery)
-				}
-			}
-		}
-	case *pg_query.Node_DeleteStmt:
-		d := v.DeleteStmt
-		f(d.WhereClause)
-		for _, u := range d.UsingClause {
-			f(u)
-		}
-		for _, r := range d.ReturningList {
-			f(r)
-		}
-		if d.WithClause != nil {
-			for _, cte := range d.WithClause.Ctes {
-				if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-					f(c.CommonTableExpr.Ctequery)
-				}
-			}
-		}
-	case *pg_query.Node_InsertStmt:
-		i := v.InsertStmt
-		f(i.SelectStmt)
-		for _, r := range i.ReturningList {
-			f(r)
-		}
-		if i.WithClause != nil {
-			for _, cte := range i.WithClause.Ctes {
-				if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-					f(c.CommonTableExpr.Ctequery)
-				}
-			}
-		}
-	case *pg_query.Node_FuncCall:
-		for _, a := range v.FuncCall.Args {
-			f(a)
-		}
-	case *pg_query.Node_ResTarget:
-		f(v.ResTarget.Val)
-	case *pg_query.Node_AExpr:
-		f(v.AExpr.Lexpr)
-		f(v.AExpr.Rexpr)
-	case *pg_query.Node_AArrayExpr:
-		for _, e := range v.AArrayExpr.Elements {
-			f(e)
-		}
-	case *pg_query.Node_RowExpr:
-		for _, a := range v.RowExpr.Args {
-			f(a)
-		}
-	case *pg_query.Node_BoolExpr:
-		for _, a := range v.BoolExpr.Args {
-			f(a)
-		}
-	case *pg_query.Node_TypeCast:
-		f(v.TypeCast.Arg)
-	case *pg_query.Node_List:
-		for _, a := range v.List.Items {
-			f(a)
-		}
-	case *pg_query.Node_NullTest:
-		f(v.NullTest.Arg)
-	case *pg_query.Node_BooleanTest:
-		f(v.BooleanTest.Arg)
-	case *pg_query.Node_CaseExpr:
-		f(v.CaseExpr.Arg)
-		f(v.CaseExpr.Defresult)
-		for _, a := range v.CaseExpr.Args {
-			f(a)
-		}
-	case *pg_query.Node_CaseWhen:
-		f(v.CaseWhen.Expr)
-		f(v.CaseWhen.Result)
-	case *pg_query.Node_SubLink:
-		f(v.SubLink.Subselect)
-		f(v.SubLink.Testexpr)
-	case *pg_query.Node_JoinExpr:
-		f(v.JoinExpr.Larg)
-		f(v.JoinExpr.Rarg)
-		f(v.JoinExpr.Quals)
-	case *pg_query.Node_RangeSubselect:
-		f(v.RangeSubselect.Subquery)
-	case *pg_query.Node_SortBy:
-		f(v.SortBy.Node)
-	case *pg_query.Node_CoalesceExpr:
-		for _, a := range v.CoalesceExpr.Args {
-			f(a)
-		}
-	case *pg_query.Node_MinMaxExpr:
-		for _, a := range v.MinMaxExpr.Args {
-			f(a)
-		}
-	}
-}
-
-func reshapeNode(n *pg_query.Node) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_SelectStmt:
-		reshapeSelect(v.SelectStmt)
-	case *pg_query.Node_UpdateStmt:
-		reshapeUpdate(v.UpdateStmt)
-	case *pg_query.Node_DeleteStmt:
-		reshapeDelete(v.DeleteStmt)
-	case *pg_query.Node_InsertStmt:
-		reshapeInsert(v.InsertStmt)
-	}
-}
-
-// reshapeInsert canonicalizes an INSERT ... SELECT body; VALUES is a no-op
-func reshapeInsert(i *pg_query.InsertStmt) {
-	if i == nil || i.SelectStmt == nil {
-		return
-	}
-	if s, ok := i.SelectStmt.Node.(*pg_query.Node_SelectStmt); ok {
-		reshapeSelect(s.SelectStmt)
-	}
-}
-
-// isPgCatalogExtract reports whether the FuncCall is pg_catalog.extract,
-// the internal form of EXTRACT(field FROM source)
-func isPgCatalogExtract(fc *pg_query.FuncCall) bool {
+func isPgCatalogExtract(fc *pgparse.FuncCall) bool {
 	if fc == nil || len(fc.Funcname) != 2 {
 		return false
 	}
-	s0, ok := fc.Funcname[0].Node.(*pg_query.Node_String_)
-	if !ok || s0.String_.Sval != "pg_catalog" {
+	s0, ok := fc.Funcname[0].Node.(*pgparse.Node_String_)
+	if !ok || s0.String_ == nil || s0.String_.Sval != "pg_catalog" {
 		return false
 	}
-	s1, ok := fc.Funcname[1].Node.(*pg_query.Node_String_)
-	if !ok || s1.String_.Sval != "extract" {
+	s1, ok := fc.Funcname[1].Node.(*pgparse.Node_String_)
+	if !ok || s1.String_ == nil || s1.String_.Sval != "extract" {
 		return false
 	}
-	return fc.Funcformat == pg_query.CoercionForm_COERCE_SQL_SYNTAX
+	return fc.Funcformat == pgparse.CoercionForm_COERCE_SQL_SYNTAX
 }
 
-// fixExtractFieldIdent rewrites the first arg of pg_catalog.extract from an
-// A_Const(String) to a ColumnRef. The parser canonicalises `EXTRACT(epoch FROM x)`
-// to the string-constant form, and the deparser renders that as `'epoch'`.
-// Downstream tools that parameterise literals (pg_stat_statements-style)
-// then rewrite it to `$N`, producing invalid SQL. A bare identifier survives
-// both round-trips.
-func fixExtractFieldIdent(fc *pg_query.FuncCall) {
-	if !isPgCatalogExtract(fc) || len(fc.Args) == 0 {
+// normalizeExtractField lowercases the EXTRACT field token and materializes
+// the server-invalid EXTRACT($N FROM source) form as
+// pg_catalog.extract($N::text, source), the numeric-returning PG 16-19
+// function. The original field token is lost and never guessed.
+func normalizeExtractField(fc *pgparse.FuncCall) {
+	if !isPgCatalogExtract(fc) || len(fc.Args) != 2 {
 		return
 	}
-	var ident string
 	switch a := fc.Args[0].Node.(type) {
-	case *pg_query.Node_AConst:
-		sv, ok := a.AConst.Val.(*pg_query.A_Const_Sval)
-		if !ok {
+	case *pgparse.Node_AConst:
+		if a.AConst == nil {
 			return
 		}
-		ident = sv.Sval.Sval
-	case *pg_query.Node_ParamRef:
-		// Upstream parameterisers (pg_stat_statements) sometimes replace the
-		// field name with $N; that form is not executable. Substitute a
-		// stable identifier so EXPLAIN can parse the canonical.
-		ident = "epoch"
-	default:
-		return
-	}
-	fc.Args[0] = &pg_query.Node{Node: &pg_query.Node_ColumnRef{ColumnRef: &pg_query.ColumnRef{
-		Fields: []*pg_query.Node{
-			{Node: &pg_query.Node_String_{String_: &pg_query.String{Sval: ident}}},
-		},
-	}}}
-}
-
-type scopeEntry struct {
-	relname   string
-	aliasName string
-	required  bool
-}
-
-func reshapeSelect(s *pg_query.SelectStmt) {
-	if s == nil {
-		return
-	}
-
-	// Recurse into nested scopes first so they reshape themselves
-	reshapeNestedFrom(s.FromClause)
-	reshapeWithClause(s.WithClause)
-	reshapeSelect(s.Larg)
-	reshapeSelect(s.Rarg)
-	reshapeSublinksInSelect(s)
-
-	// This scope
-	entries := collectScope(s.FromClause)
-	dec := decorativeAliases(entries)
-	if len(dec) > 0 {
-		stripAliasesInFrom(s.FromClause, dec)
-		for _, n := range s.TargetList {
-			rewriteRefs(n, dec)
+		sv, ok := a.AConst.Val.(*pgparse.A_Const_Sval)
+		if !ok || sv.Sval == nil {
+			return
 		}
-		rewriteRefs(s.WhereClause, dec)
-		rewriteRefs(s.HavingClause, dec)
-		for _, n := range s.GroupClause {
-			rewriteRefs(n, dec)
+		sv.Sval.Sval = asciiLower(sv.Sval.Sval)
+	case *pgparse.Node_ParamRef:
+		param := fc.Args[0]
+		fc.Funcformat = pgparse.CoercionForm_COERCE_EXPLICIT_CALL
+		fc.Funcname = []*pgparse.Node{
+			stringNode("pg_catalog"),
+			stringNode("extract"),
 		}
-		for _, n := range s.SortClause {
-			rewriteRefs(n, dec)
-		}
-		for _, n := range s.DistinctClause {
-			rewriteRefs(n, dec)
-		}
-		rewriteRefs(s.LimitOffset, dec)
-		rewriteRefs(s.LimitCount, dec)
-		// JoinExpr.Quals live inside FROM clause nodes
-		for _, n := range s.FromClause {
-			rewriteRefs(n, dec)
-		}
-	}
-
-	sortBoolTree(s.WhereClause)
-	sortBoolTree(s.HavingClause)
-}
-
-func reshapeUpdate(u *pg_query.UpdateStmt) {
-	if u == nil {
-		return
-	}
-
-	reshapeWithClause(u.WithClause)
-	reshapeNestedFrom(u.FromClause)
-	for _, n := range u.TargetList {
-		reshapeSublinks(n)
-	}
-	reshapeSublinks(u.WhereClause)
-	for _, n := range u.ReturningList {
-		reshapeSublinks(n)
-	}
-
-	var entries []scopeEntry
-	if u.Relation != nil {
-		entries = append(entries, rangeVarEntry(u.Relation))
-	}
-	for _, n := range u.FromClause {
-		collectFromItem(n, &entries)
-	}
-	dec := decorativeAliases(entries)
-	if len(dec) > 0 {
-		if u.Relation != nil && u.Relation.Alias != nil {
-			if _, ok := dec[u.Relation.Alias.Aliasname]; ok {
-				u.Relation.Alias = nil
-			}
-		}
-		stripAliasesInFrom(u.FromClause, dec)
-		for _, n := range u.TargetList {
-			rewriteRefs(n, dec)
-		}
-		rewriteRefs(u.WhereClause, dec)
-		for _, n := range u.ReturningList {
-			rewriteRefs(n, dec)
-		}
-		for _, n := range u.FromClause {
-			rewriteRefs(n, dec)
-		}
-	}
-
-	sortBoolTree(u.WhereClause)
-}
-
-func reshapeDelete(d *pg_query.DeleteStmt) {
-	if d == nil {
-		return
-	}
-
-	reshapeWithClause(d.WithClause)
-	reshapeNestedFrom(d.UsingClause)
-	reshapeSublinks(d.WhereClause)
-	for _, n := range d.ReturningList {
-		reshapeSublinks(n)
-	}
-
-	var entries []scopeEntry
-	if d.Relation != nil {
-		entries = append(entries, rangeVarEntry(d.Relation))
-	}
-	for _, n := range d.UsingClause {
-		collectFromItem(n, &entries)
-	}
-	dec := decorativeAliases(entries)
-	if len(dec) > 0 {
-		if d.Relation != nil && d.Relation.Alias != nil {
-			if _, ok := dec[d.Relation.Alias.Aliasname]; ok {
-				d.Relation.Alias = nil
-			}
-		}
-		stripAliasesInFrom(d.UsingClause, dec)
-		rewriteRefs(d.WhereClause, dec)
-		for _, n := range d.ReturningList {
-			rewriteRefs(n, dec)
-		}
-		for _, n := range d.UsingClause {
-			rewriteRefs(n, dec)
-		}
-	}
-
-	sortBoolTree(d.WhereClause)
-}
-
-func reshapeWithClause(w *pg_query.WithClause) {
-	if w == nil {
-		return
-	}
-	for _, cte := range w.Ctes {
-		if c, ok := cte.Node.(*pg_query.Node_CommonTableExpr); ok {
-			reshapeNode(c.CommonTableExpr.Ctequery)
-		}
+		fc.Args[0] = &pgparse.Node{Node: &pgparse.Node_TypeCast{TypeCast: &pgparse.TypeCast{
+			Arg: param,
+			TypeName: &pgparse.TypeName{
+				Names:    []*pgparse.Node{stringNode("text")},
+				Typemod:  -1,
+				Location: -1,
+			},
+			Location: -1,
+		}}}
 	}
 }
 
-func reshapeNestedFrom(items []*pg_query.Node) {
-	for _, n := range items {
-		reshapeNestedFromItem(n)
-	}
-}
-
-func reshapeNestedFromItem(n *pg_query.Node) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_RangeSubselect:
-		reshapeNode(v.RangeSubselect.Subquery)
-	case *pg_query.Node_JoinExpr:
-		reshapeNestedFromItem(v.JoinExpr.Larg)
-		reshapeNestedFromItem(v.JoinExpr.Rarg)
-	}
-}
-
-func reshapeSublinksInSelect(s *pg_query.SelectStmt) {
-	reshapeSublinks(s.WhereClause)
-	reshapeSublinks(s.HavingClause)
-
-	for _, n := range s.TargetList {
-		reshapeSublinks(n)
-	}
-	for _, n := range s.FromClause {
-		reshapeJoinQualsSublinks(n)
-	}
-}
-
-func reshapeJoinQualsSublinks(n *pg_query.Node) {
-	if n == nil {
-		return
-	}
-	if v, ok := n.Node.(*pg_query.Node_JoinExpr); ok {
-		reshapeSublinks(v.JoinExpr.Quals)
-		reshapeJoinQualsSublinks(v.JoinExpr.Larg)
-		reshapeJoinQualsSublinks(v.JoinExpr.Rarg)
-	}
-}
-
-func reshapeSublinks(n *pg_query.Node) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_SubLink:
-		reshapeNode(v.SubLink.Subselect)
-		reshapeSublinks(v.SubLink.Testexpr)
-	case *pg_query.Node_AExpr:
-		reshapeSublinks(v.AExpr.Lexpr)
-		reshapeSublinks(v.AExpr.Rexpr)
-	case *pg_query.Node_BoolExpr:
-		for _, a := range v.BoolExpr.Args {
-			reshapeSublinks(a)
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
 		}
-	case *pg_query.Node_FuncCall:
-		for _, a := range v.FuncCall.Args {
-			reshapeSublinks(a)
-		}
-	case *pg_query.Node_ResTarget:
-		reshapeSublinks(v.ResTarget.Val)
-	case *pg_query.Node_TypeCast:
-		reshapeSublinks(v.TypeCast.Arg)
-	case *pg_query.Node_List:
-		for _, a := range v.List.Items {
-			reshapeSublinks(a)
-		}
-	case *pg_query.Node_NullTest:
-		reshapeSublinks(v.NullTest.Arg)
-	case *pg_query.Node_BooleanTest:
-		reshapeSublinks(v.BooleanTest.Arg)
-	case *pg_query.Node_CaseExpr:
-		reshapeSublinks(v.CaseExpr.Arg)
-		reshapeSublinks(v.CaseExpr.Defresult)
-		for _, a := range v.CaseExpr.Args {
-			reshapeSublinks(a)
-		}
-	case *pg_query.Node_CaseWhen:
-		reshapeSublinks(v.CaseWhen.Expr)
-		reshapeSublinks(v.CaseWhen.Result)
-	case *pg_query.Node_SortBy:
-		reshapeSublinks(v.SortBy.Node)
-	}
-}
-
-// collectScope gathers RangeVar-like entries from a FROM list without
-// descending into sub-select scopes
-func collectScope(items []*pg_query.Node) []scopeEntry {
-	var out []scopeEntry
-	for _, n := range items {
-		collectFromItem(n, &out)
-	}
-	return out
-}
-
-func collectFromItem(n *pg_query.Node, out *[]scopeEntry) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_RangeVar:
-		*out = append(*out, rangeVarEntry(v.RangeVar))
-	case *pg_query.Node_JoinExpr:
-		collectFromItem(v.JoinExpr.Larg, out)
-		collectFromItem(v.JoinExpr.Rarg, out)
-	case *pg_query.Node_RangeSubselect:
-		alias := ""
-		if v.RangeSubselect.Alias != nil {
-			alias = v.RangeSubselect.Alias.Aliasname
-		}
-		*out = append(*out, scopeEntry{aliasName: alias, required: true})
-	case *pg_query.Node_RangeFunction:
-		alias := ""
-		if v.RangeFunction.Alias != nil {
-			alias = v.RangeFunction.Alias.Aliasname
-		}
-		*out = append(*out, scopeEntry{aliasName: alias, required: true})
-	}
-}
-
-func rangeVarEntry(rv *pg_query.RangeVar) scopeEntry {
-	alias := ""
-	if rv.Alias != nil && len(rv.Alias.Colnames) == 0 {
-		alias = rv.Alias.Aliasname
-	}
-	return scopeEntry{relname: rv.Relname, aliasName: alias}
-}
-
-// decorativeAliases maps each strippable alias to its replacement:
-// nil for single-table scopes (drop), relname for multi-table scopes
-// (rewrite `u.col` to `users.col`)
-func decorativeAliases(entries []scopeEntry) map[string][]*pg_query.Node {
-	relCount := map[string]int{}
-	for _, e := range entries {
-		if e.relname != "" {
-			relCount[e.relname]++
-		}
-	}
-
-	singleRelation := len(entries) == 1
-
-	out := map[string][]*pg_query.Node{}
-	for _, e := range entries {
-		if e.aliasName == "" || e.required {
-			continue
-		}
-		if e.relname != "" && relCount[e.relname] > 1 {
-			continue
-		}
-		if singleRelation {
-			out[e.aliasName] = nil
-		} else if e.relname != "" {
-			out[e.aliasName] = []*pg_query.Node{stringNode(e.relname)}
-		}
-	}
-	return out
-}
-
-func stringNode(s string) *pg_query.Node {
-	return &pg_query.Node{Node: &pg_query.Node_String_{String_: &pg_query.String{Sval: s}}}
-}
-
-func stripAliasesInFrom(items []*pg_query.Node, dec map[string][]*pg_query.Node) {
-	for _, n := range items {
-		stripAliasInFromItem(n, dec)
-	}
-}
-
-func stripAliasInFromItem(n *pg_query.Node, dec map[string][]*pg_query.Node) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_RangeVar:
-		if v.RangeVar.Alias != nil {
-			if _, ok := dec[v.RangeVar.Alias.Aliasname]; ok {
-				v.RangeVar.Alias = nil
-			}
-		}
-	case *pg_query.Node_JoinExpr:
-		stripAliasInFromItem(v.JoinExpr.Larg, dec)
-		stripAliasInFromItem(v.JoinExpr.Rarg, dec)
-	}
-}
-
-// rewriteRefs rewrites ColumnRefs whose leading field is a decorative
-// alias, splicing in the replacement from dec
-func rewriteRefs(n *pg_query.Node, dec map[string][]*pg_query.Node) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_ColumnRef:
-		if len(v.ColumnRef.Fields) >= 2 {
-			if s, ok := v.ColumnRef.Fields[0].Node.(*pg_query.Node_String_); ok {
-				if repl, present := dec[s.String_.Sval]; present {
-					rest := v.ColumnRef.Fields[1:]
-					v.ColumnRef.Fields = append(append([]*pg_query.Node{}, repl...), rest...)
-				}
-			}
-		}
-	case *pg_query.Node_AExpr:
-		rewriteRefs(v.AExpr.Lexpr, dec)
-		rewriteRefs(v.AExpr.Rexpr, dec)
-	case *pg_query.Node_BoolExpr:
-		for _, a := range v.BoolExpr.Args {
-			rewriteRefs(a, dec)
-		}
-	case *pg_query.Node_ResTarget:
-		rewriteRefs(v.ResTarget.Val, dec)
-	case *pg_query.Node_FuncCall:
-		for _, a := range v.FuncCall.Args {
-			rewriteRefs(a, dec)
-		}
-		rewriteRefs(v.FuncCall.AggFilter, dec)
-		for _, a := range v.FuncCall.AggOrder {
-			rewriteRefs(a, dec)
-		}
-	case *pg_query.Node_CoalesceExpr:
-		for _, a := range v.CoalesceExpr.Args {
-			rewriteRefs(a, dec)
-		}
-	case *pg_query.Node_MinMaxExpr:
-		for _, a := range v.MinMaxExpr.Args {
-			rewriteRefs(a, dec)
-		}
-	case *pg_query.Node_AArrayExpr:
-		for _, e := range v.AArrayExpr.Elements {
-			rewriteRefs(e, dec)
-		}
-	case *pg_query.Node_RowExpr:
-		for _, a := range v.RowExpr.Args {
-			rewriteRefs(a, dec)
-		}
-	case *pg_query.Node_List:
-		for _, a := range v.List.Items {
-			rewriteRefs(a, dec)
-		}
-	case *pg_query.Node_SortBy:
-		rewriteRefs(v.SortBy.Node, dec)
-	case *pg_query.Node_TypeCast:
-		rewriteRefs(v.TypeCast.Arg, dec)
-	case *pg_query.Node_NullTest:
-		rewriteRefs(v.NullTest.Arg, dec)
-	case *pg_query.Node_BooleanTest:
-		rewriteRefs(v.BooleanTest.Arg, dec)
-	case *pg_query.Node_CaseExpr:
-		rewriteRefs(v.CaseExpr.Arg, dec)
-		rewriteRefs(v.CaseExpr.Defresult, dec)
-		for _, w := range v.CaseExpr.Args {
-			rewriteRefs(w, dec)
-		}
-	case *pg_query.Node_CaseWhen:
-		rewriteRefs(v.CaseWhen.Expr, dec)
-		rewriteRefs(v.CaseWhen.Result, dec)
-	case *pg_query.Node_SubLink:
-		if sub, ok := v.SubLink.Subselect.Node.(*pg_query.Node_SelectStmt); ok {
-			rewriteInSelect(sub.SelectStmt, dec)
-		}
-		rewriteRefs(v.SubLink.Testexpr, dec)
-	case *pg_query.Node_JoinExpr:
-		rewriteRefs(v.JoinExpr.Quals, dec)
-		rewriteRefs(v.JoinExpr.Larg, dec)
-		rewriteRefs(v.JoinExpr.Rarg, dec)
-	case *pg_query.Node_RangeSubselect:
-		// LATERAL subqueries may reference outer-scope aliases; rewrite
-		// correlated refs inside. The subquery's own scope was handled by
-		// its own reshapeSelect pass first, so any `u.x` still present
-		// here is an outer-scope reference
-		if sub, ok := v.RangeSubselect.Subquery.Node.(*pg_query.Node_SelectStmt); ok {
-			rewriteInSelect(sub.SelectStmt, dec)
-		}
-	}
-}
-
-// rewriteInSelect rewrites correlated refs to outer-scope aliases inside
-// a nested SelectStmt. FROM items are walked too: the inner scope's own
-// reshape pass already handled its own aliases, so any remaining `u.x`
-// is necessarily an outer-scope reference (e.g. in a JoinExpr.Quals or a
-// derived-table subquery's WHERE)
-func rewriteInSelect(s *pg_query.SelectStmt, dec map[string][]*pg_query.Node) {
-	if s == nil {
-		return
-	}
-
-	for _, n := range s.TargetList {
-		rewriteRefs(n, dec)
-	}
-
-	rewriteRefs(s.WhereClause, dec)
-	rewriteRefs(s.HavingClause, dec)
-
-	for _, n := range s.GroupClause {
-		rewriteRefs(n, dec)
-	}
-
-	for _, n := range s.SortClause {
-		rewriteRefs(n, dec)
-	}
-
-	for _, n := range s.DistinctClause {
-		rewriteRefs(n, dec)
-	}
-
-	for _, n := range s.FromClause {
-		rewriteRefs(n, dec)
-	}
-}
-
-func sortBoolTree(n *pg_query.Node) {
-	if n == nil {
-		return
-	}
-	switch v := n.Node.(type) {
-	case *pg_query.Node_BoolExpr:
-		for _, a := range v.BoolExpr.Args {
-			sortBoolTree(a)
-		}
-		switch v.BoolExpr.Boolop {
-		case pg_query.BoolExprType_AND_EXPR, pg_query.BoolExprType_OR_EXPR:
-			sort.SliceStable(v.BoolExpr.Args, func(i, j int) bool {
-				return argSortKey(v.BoolExpr.Args[i]) < argSortKey(v.BoolExpr.Args[j])
-			})
-		}
-	case *pg_query.Node_AExpr:
-		sortBoolTree(v.AExpr.Lexpr)
-		sortBoolTree(v.AExpr.Rexpr)
-		orderCommutativeOperands(v.AExpr)
-	}
-}
-
-// commutativeOps: operands swappable without changing the plan
-var commutativeOps = map[string]bool{
-	"=":  true,
-	"<>": true,
-}
-
-// orderCommutativeOperands sorts operands so `a = b` ≡ `b = a`
-func orderCommutativeOperands(e *pg_query.A_Expr) {
-	if e == nil || e.Kind != pg_query.A_Expr_Kind_AEXPR_OP {
-		return
-	}
-	if e.Lexpr == nil || e.Rexpr == nil || len(e.Name) != 1 {
-		return
-	}
-	op, ok := e.Name[0].Node.(*pg_query.Node_String_)
-	if !ok || !commutativeOps[op.String_.Sval] {
-		return
-	}
-	if argSortKey(e.Lexpr) > argSortKey(e.Rexpr) {
-		e.Lexpr, e.Rexpr = e.Rexpr, e.Lexpr
-	}
-}
-
-func argSortKey(n *pg_query.Node) string {
-	if n == nil {
-		return ""
-	}
-	b, err := pg_query.MarshalNode(n)
-	if err != nil {
-		return ""
 	}
 	return string(b)
+}
+
+func stringNode(s string) *pgparse.Node {
+	return &pgparse.Node{Node: &pgparse.Node_String_{String_: &pgparse.String{Sval: s}}}
+}
+
+func sortBoolTree(root *pgparse.Node) {
+	pgparse.WalkNodesPostOrder(root, func(node *pgparse.Node) {
+		switch v := node.Node.(type) {
+		case *pgparse.Node_BoolExpr:
+			normalizeBoolExpr(v.BoolExpr)
+		case *pgparse.Node_AExpr:
+			orderCommutativeOperands(v.AExpr)
+		}
+	})
+}
+
+func normalizeBoolExpr(be *pgparse.BoolExpr) {
+	if be == nil || len(be.Args) <= 1 {
+		return
+	}
+	if be.Boolop != pgparse.BoolExprType_AND_EXPR && be.Boolop != pgparse.BoolExprType_OR_EXPR {
+		return
+	}
+	if !boolSortSafeAST(&pgparse.Node{Node: &pgparse.Node_BoolExpr{BoolExpr: be}}) {
+		return
+	}
+	args := flattenBoolArgs(be.Args, be.Boolop)
+	type keyedArg struct {
+		node *pgparse.Node
+		key  string
+	}
+	keyed := make([]keyedArg, len(args))
+	for i, a := range args {
+		keyed[i] = keyedArg{node: a, key: scope.NodeKey(a)}
+	}
+	sort.SliceStable(keyed, func(i, j int) bool { return keyed[i].key < keyed[j].key })
+	for i := range keyed {
+		args[i] = keyed[i].node
+	}
+	be.Args = args
+}
+
+func flattenBoolArgs(args []*pgparse.Node, op pgparse.BoolExprType) []*pgparse.Node {
+	out := make([]*pgparse.Node, 0, len(args))
+	for _, a := range args {
+		if a == nil {
+			out = append(out, nil)
+			continue
+		}
+		if b, ok := a.Node.(*pgparse.Node_BoolExpr); ok && b.BoolExpr != nil &&
+			b.BoolExpr.Boolop == op && boolSortSafeAST(a) {
+			out = append(out, flattenBoolArgs(b.BoolExpr.Args, op)...)
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func orderCommutativeOperands(ae *pgparse.A_Expr) {
+	if ae == nil || ae.Kind != pgparse.A_Expr_Kind_AEXPR_OP || ae.Lexpr == nil || ae.Rexpr == nil {
+		return
+	}
+	// Only the standard unqualified =/<>; schema-qualified or custom
+	// operators keep their written operand order.
+	if len(ae.Name) != 1 {
+		return
+	}
+	op, ok := ae.Name[0].Node.(*pgparse.Node_String_)
+	if !ok || op.String_ == nil || (op.String_.Sval != "=" && op.String_.Sval != "<>") {
+		return
+	}
+	if !boolSortSafeAST(ae.Lexpr) || !boolSortSafeAST(ae.Rexpr) {
+		return
+	}
+	if scope.NodeKey(ae.Lexpr) > scope.NodeKey(ae.Rexpr) {
+		ae.Lexpr, ae.Rexpr = ae.Rexpr, ae.Lexpr
+	}
+}
+
+var (
+	safeComparisonOps = map[string]bool{
+		"=":  true,
+		"<>": true,
+		"!=": true,
+		"<":  true,
+		"<=": true,
+		">":  true,
+		">=": true,
+	}
+	safeLikeOps = map[string]bool{
+		"~~":   true,
+		"!~~":  true,
+		"~~*":  true,
+		"!~~*": true,
+	}
+	pinnedSafeFunctions = map[string]bool{
+		"lower":        true,
+		"upper":        true,
+		"length":       true,
+		"octet_length": true,
+		"abs":          true,
+		"round":        true,
+		"btrim":        true,
+		"ltrim":        true,
+		"rtrim":        true,
+		"now":          true,
+		"date_trunc":   true,
+	}
+)
+
+func boolSortSafeAST(n *pgparse.Node) bool {
+	if n == nil {
+		return false
+	}
+	switch v := n.Node.(type) {
+	case *pgparse.Node_ColumnRef:
+		return v.ColumnRef != nil
+	case *pgparse.Node_ParamRef:
+		return v.ParamRef != nil
+	case *pgparse.Node_AConst:
+		return safeScalarConst(v.AConst)
+	case *pgparse.Node_BoolExpr:
+		be := v.BoolExpr
+		if be == nil || len(be.Args) == 0 {
+			return false
+		}
+		switch be.Boolop {
+		case pgparse.BoolExprType_AND_EXPR, pgparse.BoolExprType_OR_EXPR, pgparse.BoolExprType_NOT_EXPR:
+		default:
+			return false
+		}
+		for _, a := range be.Args {
+			if !boolSortSafeAST(a) {
+				return false
+			}
+		}
+		return true
+	case *pgparse.Node_NullTest:
+		return v.NullTest != nil && boolSortSafeAST(v.NullTest.Arg)
+	case *pgparse.Node_BooleanTest:
+		return v.BooleanTest != nil && boolSortSafeAST(v.BooleanTest.Arg)
+	case *pgparse.Node_AExpr:
+		return safeBoolAExpr(v.AExpr)
+	case *pgparse.Node_CoalesceExpr:
+		ce := v.CoalesceExpr
+		if ce == nil || len(ce.Args) == 0 {
+			return false
+		}
+		for _, a := range ce.Args {
+			if !boolSortSafeAST(a) {
+				return false
+			}
+		}
+		return true
+	case *pgparse.Node_CaseExpr:
+		return safeCaseExpr(v.CaseExpr)
+	case *pgparse.Node_SqlvalueFunction:
+		return v.SqlvalueFunction != nil
+	case *pgparse.Node_FuncCall:
+		return safeFuncCall(v.FuncCall)
+	default:
+		return false
+	}
+}
+
+func safeScalarConst(ac *pgparse.A_Const) bool {
+	if ac == nil {
+		return false
+	}
+	if ac.Val == nil {
+		return ac.Isnull
+	}
+	switch ac.Val.(type) {
+	case *pgparse.A_Const_Ival,
+		*pgparse.A_Const_Fval,
+		*pgparse.A_Const_Boolval,
+		*pgparse.A_Const_Sval,
+		*pgparse.A_Const_Bsval:
+		return true
+	default:
+		return false
+	}
+}
+
+func safeBoolAExpr(ae *pgparse.A_Expr) bool {
+	if ae == nil || ae.Lexpr == nil || ae.Rexpr == nil {
+		return false
+	}
+	if !boolSortSafeAST(ae.Lexpr) {
+		return false
+	}
+	switch ae.Kind {
+	case pgparse.A_Expr_Kind_AEXPR_OP:
+		if !singleUnqualifiedStringIn(ae.Name, safeComparisonOps) {
+			return false
+		}
+		return boolSortSafeAST(ae.Rexpr)
+	case pgparse.A_Expr_Kind_AEXPR_DISTINCT, pgparse.A_Expr_Kind_AEXPR_NOT_DISTINCT:
+		if len(ae.Name) != 0 && !singleUnqualifiedStringIn(ae.Name, map[string]bool{"=": true}) {
+			return false
+		}
+		return boolSortSafeAST(ae.Rexpr)
+	case pgparse.A_Expr_Kind_AEXPR_IN:
+		if !singleUnqualifiedStringIn(ae.Name, map[string]bool{"=": true}) {
+			return false
+		}
+		return safeListOperand(ae.Rexpr)
+	case pgparse.A_Expr_Kind_AEXPR_BETWEEN,
+		pgparse.A_Expr_Kind_AEXPR_BETWEEN_SYM,
+		pgparse.A_Expr_Kind_AEXPR_NOT_BETWEEN,
+		pgparse.A_Expr_Kind_AEXPR_NOT_BETWEEN_SYM:
+		if !singleUnqualifiedStringIn(ae.Name, map[string]bool{"BETWEEN": true}) {
+			return false
+		}
+		return safeListOperand(ae.Rexpr)
+	case pgparse.A_Expr_Kind_AEXPR_LIKE, pgparse.A_Expr_Kind_AEXPR_ILIKE:
+		if !singleUnqualifiedStringIn(ae.Name, safeLikeOps) {
+			return false
+		}
+		return boolSortSafeAST(ae.Rexpr)
+	default:
+		return false
+	}
+}
+
+func safeListOperand(n *pgparse.Node) bool {
+	if n == nil {
+		return false
+	}
+	list, ok := n.Node.(*pgparse.Node_List)
+	if !ok || list.List == nil || len(list.List.Items) == 0 {
+		return false
+	}
+	for _, item := range list.List.Items {
+		if !boolSortSafeAST(item) {
+			return false
+		}
+	}
+	return true
+}
+
+func singleUnqualifiedStringIn(name []*pgparse.Node, allowed map[string]bool) bool {
+	if len(name) != 1 {
+		return false
+	}
+	s, ok := name[0].Node.(*pgparse.Node_String_)
+	if !ok || s.String_ == nil {
+		return false
+	}
+	return allowed[s.String_.Sval]
+}
+
+func safeCaseExpr(ce *pgparse.CaseExpr) bool {
+	if ce == nil {
+		return false
+	}
+	if ce.Arg != nil && !boolSortSafeAST(ce.Arg) {
+		return false
+	}
+	for _, a := range ce.Args {
+		if a == nil {
+			return false
+		}
+		cw, ok := a.Node.(*pgparse.Node_CaseWhen)
+		if !ok || cw.CaseWhen == nil {
+			return false
+		}
+		if !boolSortSafeAST(cw.CaseWhen.Expr) || !boolSortSafeAST(cw.CaseWhen.Result) {
+			return false
+		}
+	}
+	if ce.Defresult != nil && !boolSortSafeAST(ce.Defresult) {
+		return false
+	}
+	return true
+}
+
+func safeFuncCall(fc *pgparse.FuncCall) bool {
+	if fc == nil || fc.FuncVariadic || fc.AggStar || fc.AggDistinct || fc.AggWithinGroup ||
+		len(fc.AggOrder) > 0 || fc.AggFilter != nil || fc.Over != nil {
+		return false
+	}
+	if len(fc.Funcname) != 1 && len(fc.Funcname) != 2 {
+		return false
+	}
+	parts := make([]string, 0, len(fc.Funcname))
+	for _, n := range fc.Funcname {
+		s, ok := n.Node.(*pgparse.Node_String_)
+		if !ok || s.String_ == nil {
+			return false
+		}
+		parts = append(parts, s.String_.Sval)
+	}
+	name := parts[0]
+	if len(parts) == 2 {
+		if parts[0] != "pg_catalog" {
+			return false
+		}
+		name = parts[1]
+	}
+	if !pinnedSafeFunctions[name] {
+		return false
+	}
+	for _, a := range fc.Args {
+		if !boolSortSafeAST(a) {
+			return false
+		}
+	}
+	return true
 }
