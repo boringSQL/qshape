@@ -63,6 +63,24 @@ func TestParamsFromTree(t *testing.T) {
 	}
 }
 
+func TestPositionsContiguous(t *testing.T) {
+	cases := []struct {
+		in   []int
+		want bool
+	}{
+		{nil, true},
+		{[]int{1}, true},
+		{[]int{1, 2, 3}, true},
+		{[]int{1, 3}, false},
+		{[]int{2}, false},
+	}
+	for _, tc := range cases {
+		if got := positionsContiguous(tc.in); got != tc.want {
+			t.Errorf("positionsContiguous(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestNoneEntries(t *testing.T) {
 	got := noneEntries([]int{1, 4}, "boom")
 	if len(got) != 2 {

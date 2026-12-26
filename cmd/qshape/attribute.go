@@ -54,13 +54,15 @@ func attributeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "attribute",
 		Short: "Attribute $N placeholders to table.column",
-		Long: `Read a clusters.json, run EXPLAIN (GENERIC_PLAN) on each cluster's
-canonical SQL, and attribute every $N placeholder to a table.column.
+		Long: `Read a clusters.json, run EXPLAIN on each cluster's canonical SQL,
+and attribute every $N placeholder to a table.column.
 
-Every parameter gets an entry; unattributed ones are confidence:"none" rather
-than aborting, and a cluster is never dropped. LIMIT/OFFSET parameters get
-kind "limit"/"offset" and no column. Writes the input to stdout with a
-"params" array added to each cluster.`,
+Contiguous parameters use PREPARE + EXPLAIN EXECUTE; sparse numbering such
+as $1/$3 uses EXPLAIN (GENERIC_PLAN) on PostgreSQL 16+. Every parameter gets
+an entry; unattributed ones are confidence:"none" rather than aborting, and a
+cluster is never dropped. LIMIT/OFFSET parameters get kind "limit"/"offset"
+and no column. Writes the input to stdout with a "params" array added to each
+cluster.`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return runAttribute(inPath, connStr, top, verbose)
@@ -137,8 +139,8 @@ func runAttribute(inPath, connStr string, top int, verbose bool) error {
 // canonical it used plus one entry per parameter.
 func attributeCluster(ctx context.Context, conn *pgx.Conn, cache *typecastCache, canonical string) (string, []qshape.ParamAttribution, error) {
 	// Re-normalise so clusters.json written by an older qshape version picks
-	// up current reshape fixes (extract-field recovery, param renumbering).
-	// Fall back to the stored form if parsing fails
+	// up current canonicalization fixes. Fall back to the stored form if
+	// parsing fails.
 	if renormed, err := qshape.Normalize(canonical); err == nil {
 		canonical = renormed
 	}
@@ -147,42 +149,57 @@ func attributeCluster(ctx context.Context, conn *pgx.Conn, cache *typecastCache,
 		return canonical, nil, nil
 	}
 	explainSQL := castFuncParamRefs(ctx, cache, canonical)
-	// PREPARE + EXPLAIN EXECUTE so Postgres sets up a parameter context
-	// for the $N placeholders. Works on any PG version (GENERIC_PLAN alone
-	// requires 16+, and the simple-query parser rejects bare $N otherwise).
-	// Types come from the typecast pass we just ran; NULL values satisfy
-	// EXECUTE's arity requirement. nparams is the highest position, which
-	// equals the count only when positions are contiguous (always true after
-	// renumbering; on the fallback path a gap makes PREPARE fail).
-	nparams := positions[len(positions)-1]
-	nulls := "NULL"
-	for i := 1; i < nparams; i++ {
-		nulls += ", NULL"
+	var (
+		script   string
+		planJSON []byte
+		err      error
+	)
+	if positionsContiguous(positions) {
+		// PREPARE + EXPLAIN EXECUTE works on every PG version. Types come
+		// from the typecast pass; NULL values satisfy EXECUTE's arity.
+		nparams := positions[len(positions)-1]
+		nulls := "NULL"
+		for i := 1; i < nparams; i++ {
+			nulls += ", NULL"
+		}
+		// force_generic_plan keeps $N in the plan output instead of inlining
+		// the NULL arguments.
+		script = "SET LOCAL plan_cache_mode = force_generic_plan;\n"
+		script += "PREPARE _qshape_tmp AS " + explainSQL + ";\n"
+		script += "EXPLAIN (FORMAT JSON) EXECUTE _qshape_tmp(" + nulls + ");\n"
+		script += "DEALLOCATE _qshape_tmp;"
+		// SET LOCAL only applies inside a transaction.
+		script = "BEGIN;\n" + script + "\nCOMMIT;"
+		planJSON, err = readPlanJSON(ctx, conn, script)
+		if err != nil {
+			// A mid-batch error aborts the transaction; reset before the
+			// next cluster.
+			_, _ = conn.Exec(ctx, "ROLLBACK")
+			_, _ = conn.Exec(ctx, "DEALLOCATE _qshape_tmp")
+		}
+	} else {
+		// Holes such as $1, $3 cannot be PREPAREd without a $2 type.
+		// GENERIC_PLAN (PG 16+) accepts sparse parameters directly.
+		script = "EXPLAIN (FORMAT JSON, GENERIC_PLAN) " + explainSQL
+		planJSON, err = readPlanJSON(ctx, conn, script)
 	}
-	// force_generic_plan keeps $N in the plan output instead of inlining
-	// the NULL arguments. Without it Postgres produces a custom plan with
-	// `WHERE col = NULL` filters that walkPlan can't attribute
-	script := "SET LOCAL plan_cache_mode = force_generic_plan;\n"
-	script += "PREPARE _qshape_tmp AS " + explainSQL + ";\n"
-	script += "EXPLAIN (FORMAT JSON) EXECUTE _qshape_tmp(" + nulls + ");\n"
-	script += "DEALLOCATE _qshape_tmp;"
-	// SET LOCAL only applies inside a transaction — wrap the whole script
-	script = "BEGIN;\n" + script + "\nCOMMIT;"
-	planJSON, err := readPlanJSON(ctx, conn, script)
 	var params []qshape.ParamAttribution
 	if err != nil {
-		// A mid-batch error aborts the BEGIN'd transaction and skips the
-		// trailing COMMIT in the same simple-query batch, so the connection
-		// stays in aborted state and every following cluster fails with
-		// 25P02. ROLLBACK resets it before the next call.
-		_, _ = conn.Exec(ctx, "ROLLBACK")
-		_, _ = conn.Exec(ctx, "DEALLOCATE _qshape_tmp")
 		params = noneEntries(positions, err.Error())
 	} else {
 		params = attributeFromPlan(planJSON, positions)
 	}
 	markLimits(params, limits)
 	return canonical, params, err
+}
+
+func positionsContiguous(positions []int) bool {
+	for i, p := range positions {
+		if p != i+1 {
+			return false
+		}
+	}
+	return true
 }
 
 // attributeFromPlan turns an EXPLAIN (FORMAT JSON) result into one entry per
