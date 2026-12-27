@@ -74,7 +74,7 @@ type (
 // Fingerprinting already uses all cores; callers should not fan Group out across their
 // own worker pool.
 func Group(queries []Query) ([]Cluster, error) {
-	return GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
+	return GroupWithTagPolicy(queries, tags.DefaultClassificationPolicy())
 }
 
 // sumBlocks totals an optional counter over a cluster's members, and returns nil as soon
@@ -103,7 +103,7 @@ func sumClusterBlocks(c *Cluster) {
 	c.SharedBlksRead = sumBlocks(c.Members, func(q Query) *int64 { return q.SharedBlksRead })
 }
 
-func GroupWithPolicy(queries []Query, policy *tags.ClassificationPolicy) ([]Cluster, error) {
+func GroupWithTagPolicy(queries []Query, policy *tags.ClassificationPolicy) ([]Cluster, error) {
 	groups := make(map[string]*Cluster)
 	var unparseable []Cluster
 
@@ -214,7 +214,7 @@ func setCanonical(c *Cluster, canonicalByRaw map[string]string) {
 		return
 	}
 	raw := c.Members[0].Raw
-	// A miss means a cluster built outside GroupWithPolicy; leave the raw form.
+	// A miss means a cluster built outside GroupWithTagPolicy; leave the raw form.
 	canonical, ok := canonicalByRaw[raw]
 	if !ok {
 		canonical = raw

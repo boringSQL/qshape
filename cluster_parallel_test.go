@@ -13,7 +13,7 @@ import (
 )
 
 // groupSerialReference is the pre-parallel implementation, kept as the oracle:
-// GroupWithPolicy must agree with it cluster for cluster, member for member.
+// GroupWithTagPolicy must agree with it cluster for cluster, member for member.
 func groupSerialReference(queries []Query, policy *tags.ClassificationPolicy) []Cluster {
 	groups := make(map[string]*Cluster)
 	var unparseable []Cluster
@@ -132,9 +132,9 @@ func TestGroupMatchesSerialReference(t *testing.T) {
 		t.Fatalf("corpus too small to be meaningful: %d queries", len(queries))
 	}
 
-	got, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
+	got, err := GroupWithTagPolicy(queries, tags.DefaultClassificationPolicy())
 	if err != nil {
-		t.Fatalf("GroupWithPolicy: %v", err)
+		t.Fatalf("GroupWithTagPolicy: %v", err)
 	}
 	want := groupSerialReference(queries, tags.DefaultClassificationPolicy())
 
@@ -163,16 +163,16 @@ func TestGroupMatchesSerialReference(t *testing.T) {
 func TestGroupIsDeterministic(t *testing.T) {
 	queries := corpusQueries(t)
 
-	first, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
+	first, err := GroupWithTagPolicy(queries, tags.DefaultClassificationPolicy())
 	if err != nil {
-		t.Fatalf("GroupWithPolicy: %v", err)
+		t.Fatalf("GroupWithTagPolicy: %v", err)
 	}
 	baseline, err := json.Marshal(first)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for run := 0; run < 5; run++ {
-		got, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
+		got, err := GroupWithTagPolicy(queries, tags.DefaultClassificationPolicy())
 		if err != nil {
 			t.Fatalf("run %d: %v", run, err)
 		}
@@ -194,9 +194,9 @@ func TestGroupPreservesMembers(t *testing.T) {
 	for _, id := range shuffled {
 		queries = append(queries, Query{Raw: stmt, QueryID: id, Calls: 1})
 	}
-	got, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
+	got, err := GroupWithTagPolicy(queries, tags.DefaultClassificationPolicy())
 	if err != nil {
-		t.Fatalf("GroupWithPolicy: %v", err)
+		t.Fatalf("GroupWithTagPolicy: %v", err)
 	}
 	if len(got) != 1 {
 		t.Fatalf("expected one cluster, got %d", len(got))
@@ -305,7 +305,7 @@ func TestFingerprintNormalizedReturnsItsOwnInput(t *testing.T) {
 	}
 }
 
-func BenchmarkGroupWithPolicy(b *testing.B) {
+func BenchmarkGroupWithTagPolicy(b *testing.B) {
 	// A capture-shaped batch: parse cost tracks SQL length, so width is what matters.
 	for _, width := range []struct {
 		name string
@@ -331,7 +331,7 @@ func BenchmarkGroupWithPolicy(b *testing.B) {
 		b.Run(fmt.Sprintf("%s/%dB", width.name, size/len(queries)), func(b *testing.B) {
 			b.SetBytes(int64(size))
 			for i := 0; i < b.N; i++ {
-				if _, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy()); err != nil {
+				if _, err := GroupWithTagPolicy(queries, tags.DefaultClassificationPolicy()); err != nil {
 					b.Fatal(err)
 				}
 			}

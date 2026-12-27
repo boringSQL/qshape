@@ -27,12 +27,12 @@ const goldenPath = "testdata/fingerprints.json"
 
 func goldenFor(t *testing.T, sql string) goldenEntry {
 	t.Helper()
-	clusters, err := GroupWithPolicy([]Query{{Raw: sql, Calls: 1}}, tags.DefaultClassificationPolicy())
+	clusters, err := GroupWithTagPolicy([]Query{{Raw: sql, Calls: 1}}, tags.DefaultClassificationPolicy())
 	if err != nil {
-		t.Fatalf("GroupWithPolicy(%.60q): %v", sql, err)
+		t.Fatalf("GroupWithTagPolicy(%.60q): %v", sql, err)
 	}
 	if len(clusters) != 1 {
-		t.Fatalf("GroupWithPolicy(%.60q): got %d clusters, want 1", sql, len(clusters))
+		t.Fatalf("GroupWithTagPolicy(%.60q): got %d clusters, want 1", sql, len(clusters))
 	}
 	return goldenEntry{Raw: sql, Fingerprint: clusters[0].Fingerprint, Canonical: clusters[0].Canonical}
 }

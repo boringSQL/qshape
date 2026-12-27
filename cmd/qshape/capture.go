@@ -77,7 +77,7 @@ func runCapture(connStr string, minCalls int64, limit int, database, policyPath 
 	if err != nil {
 		return err
 	}
-	clusters, err := qshape.GroupWithPolicy(queries, policy)
+	clusters, err := qshape.GroupWithTagPolicy(queries, policy)
 	if err != nil {
 		return err
 	}

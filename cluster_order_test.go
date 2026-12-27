@@ -37,9 +37,9 @@ func TestGroupOrdersTiedUnparseableClusters(t *testing.T) {
 		}
 	}
 
-	first, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
+	first, err := GroupWithTagPolicy(queries, tags.DefaultClassificationPolicy())
 	if err != nil {
-		t.Fatalf("GroupWithPolicy: %v", err)
+		t.Fatalf("GroupWithTagPolicy: %v", err)
 	}
 	unparseable := 0
 	for _, c := range first {
@@ -56,7 +56,7 @@ func TestGroupOrdersTiedUnparseableClusters(t *testing.T) {
 		t.Fatal(err)
 	}
 	for run := 0; run < 50; run++ {
-		got, err := GroupWithPolicy(queries, tags.DefaultClassificationPolicy())
+		got, err := GroupWithTagPolicy(queries, tags.DefaultClassificationPolicy())
 		if err != nil {
 			t.Fatalf("run %d: %v", run, err)
 		}
