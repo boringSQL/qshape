@@ -1,13 +1,17 @@
 package qshape
 
-import "github.com/boringsql/qshape/internal/pgparse"
+import (
+	"fmt"
 
-func strictParamLayout(tree *pgparse.ParseResult) []int32 {
+	"github.com/boringsql/qshape/internal/pgparse"
+)
+
+func strictParamLayout(tree *pgparse.ParseResult) []int {
 	if tree == nil {
 		return nil
 	}
 	var (
-		out  []int32
+		out  []int
 		seen = map[int32]bool{}
 	)
 	pgparse.WalkMessagesPreOrder(tree, func(m any) bool {
@@ -18,14 +22,16 @@ func strictParamLayout(tree *pgparse.ParseResult) []int32 {
 		p, ok := n.Node.(*pgparse.Node_ParamRef)
 		if ok && p.ParamRef != nil && !seen[p.ParamRef.Number] {
 			seen[p.ParamRef.Number] = true
-			out = append(out, p.ParamRef.Number)
+			out = append(out, int(p.ParamRef.Number))
 		}
 		return true
 	})
 	return out
 }
 
-func denseParams(tree *pgparse.ParseResult) (*pgparse.ParseResult, map[int32]int32) {
+// denseParams clones tree, rewrites $N densely, and returns the layout in
+// canonical order: layout[k-1] is the original $N for canonical parameter k.
+func denseParams(tree *pgparse.ParseResult) (*pgparse.ParseResult, []int) {
 	if tree == nil {
 		return nil, nil
 	}
@@ -36,7 +42,7 @@ func denseParams(tree *pgparse.ParseResult) (*pgparse.ParseResult, map[int32]int
 	}
 	mapping := make(map[int32]int32, len(layout))
 	for i, n := range layout {
-		mapping[n] = int32(i + 1)
+		mapping[int32(n)] = int32(i + 1)
 	}
 	for _, raw := range tight.Stmts {
 		if raw == nil || raw.Stmt == nil {
@@ -48,5 +54,26 @@ func denseParams(tree *pgparse.ParseResult) (*pgparse.ParseResult, map[int32]int
 			}
 		})
 	}
-	return tight, mapping
+	return tight, layout
+}
+
+// MapBinds reorders strict $N bind values into canonical dense order.
+// Layout entries are 1-based indexes into binds; unused hole binds are ignored.
+func MapBinds[T any](binds []T, layout []int) ([]T, error) {
+	if len(layout) == 0 {
+		return nil, nil
+	}
+	out := make([]T, len(layout))
+	seen := make([]bool, len(binds))
+	for k, pos := range layout {
+		if pos < 1 || pos > len(binds) {
+			return nil, fmt.Errorf("bind layout index %d out of range for %d binds", pos, len(binds))
+		}
+		if seen[pos-1] {
+			return nil, fmt.Errorf("duplicate bind layout index %d", pos)
+		}
+		seen[pos-1] = true
+		out[k] = binds[pos-1]
+	}
+	return out, nil
 }
