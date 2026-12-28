@@ -46,7 +46,7 @@ each release via [GoReleaser](https://github.com/boringsql/qshape/releases).
 
 ```
 qshape normalize "SELECT u.id FROM users u WHERE u.id = 1"
-SELECT.id FROM users u WHERE id = 1
+SELECT users.id FROM users WHERE users.id = 1
 
 qshape fingerprint "SELECT id FROM users WHERE id = 1"
 sha1:63fe28385e8b4d95
